@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# runtime-effective 启动器：从注册表定位插件仓库检出，然后 exec 它的 CLI。
+#
+# 用法（参数原样交给 pipeline CLI）：
+#   pipeline show --json --project <dir> --ref origin/main
+#   pipeline validate --project <dir>
+#
+# 安装到 ~/.orca/bin/pipeline（scripts/sync-runtime.sh 按清单安装）。读取器
+# （effective.sh）只认这个路径，不钉固定的安装副本；升级插件仓库后
+# 下一次读取就会用上新代码。
+#
+# 定位：~/.orca/bot-projects.md 里 slug == PIPELINE_SLUG 的那一行，取 path 列。
+#
+# 两条路径：
+#
+#   1. 读图路径（命令行带 --ref）：启动器自己把 --ref 在共享 checkout 里解析成
+#      commit，再 `git worktree add --detach` 把该 commit 物化到
+#      ${ORCA_MIRROR_DIR:-$HOME/.orca/mirror}/<slug>/<commit>/，在物化树里跑 CLI。
+#      共享 checkout 只当对象库用：它脏了、在非默认分支、detached 都不再影响读取。
+#      同一 commit 复用一个目录；按 commit 分目录，两个 bot 并发读互不干扰。
+#      物化后校验失败（脏 / HEAD 不符 / 缺 CLI）先移除重建一次，仍失败才 fail-closed；
+#      带外删掉的镜像目录由 worktree prune + 重试自愈。物化失败仍 fail-closed。
+#
+#   2. 其它子命令（没有 --ref，例如 validate --project <dir>）：维持旧行为——
+#      在共享 checkout 里跑，并要求它在默认分支、tracked 工作树干净。
+#
+# 失败一律退出 1，stderr 一行原因 +（读图路径）一行 `error=<code>`，由读取器按
+# fail-closed 处理，绝不猜。读图路径的错误码：
+#   checkout-missing / ref-commit-missing / mirror-materialize-failed / mirror-verify-failed / mirror-busy
+#
+# 默认分支只在旧路径里从 checkout 自己派生：origin/HEAD → ls-remote --symref
+# origin HEAD → 注册表 default_branch 列（仅兜底）。不按 main/master 的名字猜。
+#
+# 环境变量：
+#   ORCA_BOT_PROJECTS                 注册表路径，默认 ~/.orca/bot-projects.md
+#   ORCA_MIRROR_DIR                   物化根目录，默认 ~/.orca/mirror
+#   ORCA_MIRROR_KEEP                  保留最近几个 commit 的物化树，默认 3
+#   ORCA_MIRROR_LOCK_TTL_SECONDS      物化锁回收 TTL 秒数，默认 60
+#   ORCA_MIRROR_LOCK_WAIT_SECONDS     抢不到锁时等待物化的有界秒数，默认 15
+#
+# 退出码：0 成功（exec CLI 的退出码就是 CLI 的）；1 定位、物化或检查失败。
+set -euo pipefail
+
+SLUG="${PIPELINE_SLUG:?请设置 PIPELINE_SLUG 为插件仓库在注册表中的 slug}"
+REGISTRY="${ORCA_BOT_PROJECTS:-$HOME/.orca/bot-projects.md}"
+MIRROR_ROOT="${ORCA_MIRROR_DIR:-$HOME/.orca/mirror}"
+MIRROR_KEEP="${ORCA_MIRROR_KEEP:-3}"
+MIRROR_LOCK_TTL="${ORCA_MIRROR_LOCK_TTL_SECONDS:-60}"
+MIRROR_LOCK_WAIT="${ORCA_MIRROR_LOCK_WAIT_SECONDS:-15}"
+
+case "$MIRROR_KEEP" in '' | *[!0-9]*) MIRROR_KEEP=3 ;; esac
+[ "$MIRROR_KEEP" -ge 1 ] 2>/dev/null || MIRROR_KEEP=3
+case "$MIRROR_LOCK_TTL" in '' | *[!0-9]*) MIRROR_LOCK_TTL=60 ;; esac
+case "$MIRROR_LOCK_WAIT" in '' | *[!0-9]*) MIRROR_LOCK_WAIT=15 ;; esac
+
+HOLD=0
+LOCK=""
+release_lock() {
+  if [ "$HOLD" = 1 ] && [ -n "$LOCK" ]; then
+    rm -rf "$LOCK"
+    HOLD=0
+  fi
+  return 0
+}
+trap release_lock EXIT
+
+die() {
+  printf 'pipeline launcher: %s\n' "$1" >&2
+  if [ -n "${2:-}" ]; then printf 'error=%s\n' "$2" >&2; fi
+  exit 1
+}
+
+# 物化树是否已就绪：CLI 在，且 HEAD == commit。（复用判定，也是并发时的「可直接用」。）
+mirror_ready() {
+  local dir="$1" commit="$2" head
+  [ -d "$dir" ] || return 1
+  { [ -x "$dir/bin/pipeline" ] || [ -f "$dir/cli/pipeline.ts" ]; } || return 1
+  head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+  [ "$head" = "$commit" ]
+}
+
+# 回收一份物化树：优先让 git 注销 worktree，失败再整目录删除。
+# 第二参非空（best-effort，reclaim 清旧镜像用）时删不掉只留残留、不 die，不阻断本次读图（票 22）；
+# 为空（当前 commit 的重建路径）时残留存在即 die mirror-verify-failed，不静默（#19）。
+remove_mirror() {
+  local dir="$1" best_effort="${2:-}"
+  [ -e "$dir" ] || return 0
+  git -C "$CLI_REPO" worktree remove --force "$dir" >/dev/null 2>&1 || true
+  rm -rf "$dir" >/dev/null 2>&1 || true
+  if [ -e "$dir" ] && [ -z "$best_effort" ]; then
+    die "无法移除物化树（路径仍存在）：$dir" mirror-verify-failed
+  fi
+  return 0
+}
+
+# 物化校验：HEAD == commit、tracked 工作树干净、CLI 在。失败时把原因留在 VERIFY_PROBLEM，
+# 由调用方决定重建还是 fail-closed。
+VERIFY_PROBLEM=""
+verify_mirror() {
+  local dir="$1" commit="$2" head dirty
+  VERIFY_PROBLEM=""
+  head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+  if [ "$head" != "$commit" ]; then
+    VERIFY_PROBLEM="物化树 HEAD 与 commit 不符：${head:-<无>} != ${commit}（${dir}）"
+    return 1
+  fi
+  dirty="$(git -C "$dir" status --porcelain -uno 2>/dev/null || true)"
+  if [ -n "$dirty" ]; then
+    VERIFY_PROBLEM="物化树工作树不干净：$(printf '%s' "$dirty" | tr '\n' ';')（${dir}）"
+    return 1
+  fi
+  if [ ! -x "$dir/bin/pipeline" ] && [ ! -f "$dir/cli/pipeline.ts" ]; then
+    VERIFY_PROBLEM="物化树里找不到可执行的 CLI（bin/pipeline 或 cli/pipeline.ts）：$dir"
+    return 1
+  fi
+  return 0
+}
+
+# 物化 $1（commit $2）：目标路径不存在时先 prune 可能残留的旧注册（带外删目录会留下它，
+# 直接 add 同路径会失败）；add 首次失败再 prune 重试一次。返回非 0 表示仍失败。
+materialize_mirror() {
+  local dir="$1" commit="$2"
+  if [ ! -e "$dir" ]; then
+    git -C "$CLI_REPO" worktree prune >/dev/null 2>&1 || true
+  fi
+  if git -C "$CLI_REPO" worktree add --detach "$dir" "$commit" >/dev/null 2>&1; then
+    return 0
+  fi
+  git -C "$CLI_REPO" worktree prune >/dev/null 2>&1 || true
+  git -C "$CLI_REPO" worktree add --detach "$dir" "$commit" >/dev/null 2>&1
+}
+
+# 记录一次使用（最近在前）；没抢到锁的复用路径也更新，减少被回收误伤。
+mark_recent() {
+  local commit="$1" f="$SLUG_DIR/.recent" tmp="$SLUG_DIR/.recent.$$"
+  if [ -f "$f" ]; then
+    { printf '%s\n' "$commit"; grep -vxF -- "$commit" "$f" 2>/dev/null || true; } > "$tmp"
+  else
+    printf '%s\n' "$commit" > "$tmp"
+  fi
+  mv "$tmp" "$f" 2>/dev/null || rm -f "$tmp"
+}
+
+# 回收：保留最近 MIRROR_KEEP 个（当前 commit 第一，其后按 .recent），其余注销并删目录；
+# 没有可执行 CLI 的半成品目录（不在保留名单里）同样回收。
+reclaim() {
+  local current="$1" f="$SLUG_DIR/.recent" dir name kept="" order count=0
+  order="$current
+"
+  if [ -f "$f" ]; then
+    order="$order$(cat "$f" 2>/dev/null || true)
+"
+  fi
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    [ "$count" -ge "$MIRROR_KEEP" ] && break
+    case "$name" in *[!0-9a-f]*) continue ;; esac
+    [ "${#name}" -eq 40 ] || continue
+    [ -d "$SLUG_DIR/$name" ] || continue
+    if printf '%s' "$kept" | grep -qxF -- "$name"; then continue; fi
+    kept="$kept$name
+"
+    count=$((count + 1))
+  done <<EOF
+$order
+EOF
+  for dir in "$SLUG_DIR"/*; do
+    [ -d "$dir" ] || continue
+    name="$(basename "$dir")"
+    case "$name" in *[!0-9a-f]*) continue ;; esac
+    [ "${#name}" -eq 40 ] || continue
+    if printf '%s' "$kept" | grep -qxF -- "$name"; then continue; fi
+    remove_mirror "$dir" best-effort
+  done
+  printf '%s' "$kept" > "$f.$$" && mv "$f.$$" "$f"
+  git -C "$CLI_REPO" worktree prune >/dev/null 2>&1 || true
+}
+
+# 解析 --ref（只看，不消费；CLI 仍收到原始 "$@"）。
+REF=""
+_ref_args=("$@")
+_ref_i=0
+while [ "$_ref_i" -lt "${#_ref_args[@]}" ]; do
+  case "${_ref_args[$_ref_i]}" in
+    --ref=*) REF="${_ref_args[$_ref_i]#--ref=}"; break ;;
+    --ref)
+      if [ "$((_ref_i + 1))" -lt "${#_ref_args[@]}" ]; then
+        REF="${_ref_args[$((_ref_i + 1))]}"
+      fi
+      break ;;
+  esac
+  _ref_i=$((_ref_i + 1))
+done
+
+[ -f "$REGISTRY" ] || die "项目注册表缺失：${REGISTRY}（先跑 scripts/register-project.sh add ${SLUG} <检出路径>）"
+
+# 表格行：| slug | path | remote | default_branch | ...；$2 是 slug，$3 是 path。
+PATHS="$(awk -F'|' -v slug="$SLUG" '
+  $2 ~ ("^ *" slug " *$") {
+    p = $3
+    gsub(/^ +| +$/, "", p)
+    if (p != "") print p
+  }
+' "$REGISTRY")"
+MATCHES="$(awk -F'|' -v slug="$SLUG" '
+  $2 ~ ("^ *" slug " *$") { n++ }
+  END { print n + 0 }
+' "$REGISTRY")"
+
+if [ "$MATCHES" -eq 0 ]; then
+  die "注册表里没有 ${SLUG}：$REGISTRY"
+fi
+if [ "$MATCHES" -gt 1 ]; then
+  die "注册表里 ${SLUG} 有多行匹配（歧义），先修成一行：$REGISTRY"
+fi
+
+CLI_REPO="$(printf '%s\n' "$PATHS" | sed '/^$/d' | head -n 1)"
+[ -n "$CLI_REPO" ] || die "注册表里 ${SLUG} 的 path 为空：$REGISTRY"
+
+# ---------------------------------------------------------------------------
+# 旧路径：没有 --ref，维持今天的行为（共享 checkout + 旧检查）。
+if [ -z "$REF" ]; then
+  [ -d "$CLI_REPO" ] || die "checkout 不存在：$CLI_REPO"
+  git -C "$CLI_REPO" rev-parse --git-dir >/dev/null 2>&1 ||
+    die "checkout 不是 git 仓库：$CLI_REPO"
+
+  if [ ! -f "$CLI_REPO/bin/pipeline" ] && [ ! -f "$CLI_REPO/cli/pipeline.ts" ]; then
+    die "checkout 里找不到 CLI（bin/pipeline 或 cli/pipeline.ts）：$CLI_REPO"
+  fi
+
+  DEFAULT_BRANCH="$(git -C "$CLI_REPO" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+  DEFAULT_BRANCH="${DEFAULT_BRANCH#refs/remotes/origin/}"
+  if [ -z "$DEFAULT_BRANCH" ]; then
+    DEFAULT_BRANCH="$(git -C "$CLI_REPO" ls-remote --symref origin HEAD 2>/dev/null |
+      sed -n 's#^ref:[[:space:]]*refs/heads/\([^[:space:]]*\).*#\1#p' | head -n 1 || true)"
+  fi
+  if [ -z "$DEFAULT_BRANCH" ]; then
+    DEFAULT_BRANCH="$(awk -F'|' -v slug="$SLUG" '
+      $2 ~ ("^ *" slug " *$") { b = $5; gsub(/^ +| +$/, "", b); if (b != "") print b }
+    ' "$REGISTRY" | sed '/^$/d' | head -n 1)"
+  fi
+  [ -n "$DEFAULT_BRANCH" ] ||
+    die "无法确定 ${SLUG} 的默认分支（origin/HEAD、ls-remote、注册表都没有）：$CLI_REPO"
+
+  CURRENT_BRANCH="$(git -C "$CLI_REPO" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+  [ -n "$CURRENT_BRANCH" ] ||
+    die "checkout 不在默认分支（detached HEAD；默认分支 ${DEFAULT_BRANCH}）：$CLI_REPO"
+  [ "$CURRENT_BRANCH" = "$DEFAULT_BRANCH" ] ||
+    die "checkout 不在默认分支：当前 ${CURRENT_BRANCH}，默认 ${DEFAULT_BRANCH}（${CLI_REPO}）"
+
+  DIRTY="$(git -C "$CLI_REPO" status --porcelain --untracked-files=no 2>/dev/null || true)"
+  [ -z "$DIRTY" ] || die "checkout 工作树有未提交改动：$CLI_REPO
+$DIRTY"
+
+  if [ -x "$CLI_REPO/bin/pipeline" ]; then
+    exec "$CLI_REPO/bin/pipeline" "$@"
+  fi
+  exec node "$CLI_REPO/cli/pipeline.ts" "$@"
+fi
+
+# ---------------------------------------------------------------------------
+# 读图路径：带 --ref。共享 checkout 只当对象库；在按 commit 物化的干净树里跑 CLI。
+[ -d "$CLI_REPO" ] || die "checkout 不存在：$CLI_REPO" checkout-missing
+git -C "$CLI_REPO" rev-parse --git-dir >/dev/null 2>&1 ||
+  die "checkout 不是 git 仓库：$CLI_REPO" checkout-missing
+
+COMMIT="$(git -C "$CLI_REPO" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
+[ -n "$COMMIT" ] || die "无法把 --ref '${REF}' 解析成 commit：$CLI_REPO" ref-commit-missing
+
+SLUG_DIR="$MIRROR_ROOT/$SLUG"
+TARGET="$SLUG_DIR/$COMMIT"
+LOCK="$SLUG_DIR/.lock"
+mkdir -p "$SLUG_DIR"
+
+now="$(date +%s)"
+if mkdir "$LOCK" 2>/dev/null; then
+  HOLD=1
+  printf '%s\n' "$now" > "$LOCK/started"
+elif mirror_ready "$TARGET" "$COMMIT"; then
+  # 抢不到锁但目标已物化好：直接复用。
+  :
+else
+  started=""
+  if [ -f "$LOCK/started" ]; then started="$(cat "$LOCK/started" 2>/dev/null || true)"; fi
+  # started 缺失/非法时不据此判陈旧（mkdir 与写 started 之间存在窗口）：改用锁目录自身
+  # 的 mtime 兜底；mtime 也取不到就当新鲜锁，只做有界等待，绝不抢别人的锁。
+  case "$started" in
+    '' | *[!0-9]*) age="" ;;
+    *) age=$((now - started)) ;;
+  esac
+  if [ -z "$age" ]; then
+    lock_mtime="$(stat -f %m "$LOCK" 2>/dev/null || stat -c %Y "$LOCK" 2>/dev/null || true)"
+    case "$lock_mtime" in '' | *[!0-9]*) age=0 ;; *) age=$((now - lock_mtime)) ;; esac
+  fi
+  if [ "$age" -ge "$MIRROR_LOCK_TTL" ]; then
+    # 持锁者崩溃留下的锁：mv 只有一个赢家，回收后重抢一次。
+    if mv "$LOCK" "$LOCK.stale.$$" 2>/dev/null; then rm -rf "$LOCK.stale.$$"; fi
+    if mkdir "$LOCK" 2>/dev/null; then
+      HOLD=1
+      printf '%s\n' "$now" > "$LOCK/started"
+    elif ! mirror_ready "$TARGET" "$COMMIT"; then
+      die "物化锁回收失败且 $COMMIT 的物化树未就绪：$LOCK" mirror-busy
+    fi
+  else
+    # 别人正在物化：有界等待，目标就绪或锁释放就继续；否则 fail-closed。
+    ticks=$((MIRROR_LOCK_WAIT * 10))
+    waited=0
+    while [ "$waited" -lt "$ticks" ]; do
+      sleep 0.1
+      waited=$((waited + 1))
+      if mirror_ready "$TARGET" "$COMMIT"; then break; fi
+      [ -d "$LOCK" ] || break
+    done
+    if ! mirror_ready "$TARGET" "$COMMIT"; then
+      if mkdir "$LOCK" 2>/dev/null; then
+        HOLD=1
+        printf '%s\n' "$now" > "$LOCK/started"
+      elif ! mirror_ready "$TARGET" "$COMMIT"; then
+        die "抢不到物化锁且 $COMMIT 的物化树未就绪（等待 ${MIRROR_LOCK_WAIT}s）：$LOCK" mirror-busy
+      fi
+    fi
+  fi
+fi
+
+if [ "$HOLD" = 1 ]; then
+  # 半成品 / HEAD 不符的目录先回收再重建。
+  if [ -e "$TARGET" ] && ! mirror_ready "$TARGET" "$COMMIT"; then
+    remove_mirror "$TARGET"
+  fi
+  if [ ! -e "$TARGET" ]; then
+    materialize_mirror "$TARGET" "$COMMIT" ||
+      die "git worktree add 失败（${COMMIT} -> ${TARGET}）" mirror-materialize-failed
+  fi
+  if ! verify_mirror "$TARGET" "$COMMIT"; then
+    # 脏 / HEAD 不符 / 缺 CLI：清掉重建一次；仍失败才 fail-closed（同 commit 下次调用可自愈）。
+    remove_mirror "$TARGET"
+    materialize_mirror "$TARGET" "$COMMIT" ||
+      die "git worktree add 失败（${COMMIT} -> ${TARGET}）" mirror-materialize-failed
+    verify_mirror "$TARGET" "$COMMIT" || die "$VERIFY_PROBLEM" mirror-verify-failed
+  fi
+
+  reclaim "$COMMIT"
+  release_lock
+else
+  mirror_ready "$TARGET" "$COMMIT" || die "物化树未就绪且未持锁：$TARGET" mirror-busy
+  mark_recent "$COMMIT"
+fi
+
+# 在物化树里跑 CLI：cwd 就是这份干净树（--project 仍然是调用方给的项目）。
+cd "$TARGET"
+if [ -x "$TARGET/bin/pipeline" ]; then
+  exec "$TARGET/bin/pipeline" "$@"
+fi
+exec node "$TARGET/cli/pipeline.ts" "$@"

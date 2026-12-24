@@ -1,0 +1,454 @@
+#!/usr/bin/env bash
+# init-project.sh 的自检：用临时 HOME + 桩 orca / sync-runtime / register-project / ticket-watch，
+# 验证准备、登记、五条 automation、ticket-watch 配置、zshrc / launchd 两种 watcher 与幂等。
+#
+# 不碰真实 Orca、真实注册表、真实项目与真实 ~/.orca。
+#
+# 用法：./scripts/tests/test-init-project.sh
+# 退出码：0 全过；1 有失败。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+INIT="$ROOT/scripts/init-project.sh"
+# 模型单一源（item 90）
+. "$ROOT/scripts/model-config.env"
+[ -f "$INIT" ] || { echo "找不到 $INIT" >&2; exit 2; }
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/init-project-test.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+FAILED_NAMES=""
+CASE=""
+OUT=""
+RC=0
+
+ok() { PASS=$((PASS + 1)); printf '  \033[32m✓\033[0m %s\n' "$1"; }
+bad() {
+  FAIL=$((FAIL + 1))
+  FAILED_NAMES="$FAILED_NAMES
+  - $CASE: $1${2:+（$2）}"
+  printf '  \033[31m✗\033[0m %s\n' "$1"
+  [ -n "${2:-}" ] && printf '      %s\n' "$2"
+}
+section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+new_case() { CASE="$1"; printf '\n-- %s\n' "$1"; }
+
+# --- 临时环境 --------------------------------------------------------------
+export HOME="$WORK/home"
+export ORCA_BIN_DIR="$HOME/.orca/bin"
+export ORCA_TICKET_WATCH_DIR="$HOME/.orca/ticket-watch"
+export ORCA_LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
+export ORCA_ZSH_GATEWAY_FILE="$HOME/.zshrc"
+mkdir -p "$HOME" "$ORCA_BIN_DIR" "$WORK/bin" "$WORK/stub"
+: > "$ORCA_ZSH_GATEWAY_FILE"
+
+export STUB_CALLS="$WORK/calls.log"
+export STUB_STATE="$WORK/orca-state.json"
+: > "$STUB_CALLS"
+printf '{"ok":true,"result":{"automations":[]}}\n' > "$STUB_STATE"
+
+# 桩 orca：automations list --json / automations create
+cat > "$WORK/bin/orca" <<'STUB'
+#!/usr/bin/env bash
+python3 - "$@" <<'PY'
+import json, os, sys
+
+args = sys.argv[1:]
+state_path = os.environ["STUB_STATE"]
+calls_path = os.environ["STUB_CALLS"]
+try:
+    state = json.load(open(state_path, encoding="utf-8"))
+except Exception:
+    state = {"ok": True, "result": {"automations": []}}
+autos = state["result"]["automations"]
+
+if args[:2] == ["automations", "list"]:
+    print(json.dumps(state, ensure_ascii=False))
+    sys.exit(0)
+
+if args[:2] == ["automations", "create"]:
+    val = {}
+    i = 2
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--") and i + 1 < len(args) and not args[i + 1].startswith("--"):
+            val[a] = args[i + 1]
+            i += 2
+        else:
+            val[a] = True
+            i += 1
+    name = val.get("--name", "")
+    if any(a.get("name") == name for a in autos):
+        print("already exists: " + name, file=sys.stderr)
+        sys.exit(1)
+    auto = {
+        "id": "auto-%d" % (len(autos) + 1),
+        "name": name,
+        "precheck": {"command": val.get("--precheck", "")},
+        "bot": {"agentSetup": {"launch": {"model": val.get("--model", "")}}},
+        "rrule": val.get("--trigger", ""),
+        "prompt": val.get("--prompt", ""),
+    }
+    autos.append(auto)
+    json.dump(state, open(state_path, "w", encoding="utf-8"), ensure_ascii=False)
+    with open(calls_path, "a", encoding="utf-8") as fh:
+        fh.write("create\t%s\t%s\t%s\t%s\n" % (
+            name, val.get("--bot", ""), val.get("--model", ""), val.get("--precheck", "")
+        ))
+    print("created " + name)
+    sys.exit(0)
+
+if args[:2] == ["automations", "edit"]:
+    aid = args[2]
+    val = {}
+    i = 3
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--") and i + 1 < len(args) and not args[i + 1].startswith("--"):
+            val[a] = args[i + 1]
+            i += 2
+        else:
+            val[a] = True
+            i += 1
+    target = next((a for a in autos if a.get("id") == aid), None)
+    if target is None:
+        print("no such automation: " + aid, file=sys.stderr)
+        sys.exit(1)
+    target["prompt"] = val.get("--prompt", target.get("prompt", ""))
+    target["precheck"] = {"command": val.get("--precheck", target.get("precheck", {}).get("command", ""))}
+    target.setdefault("bot", {}).setdefault("agentSetup", {}).setdefault("launch", {})["model"] = val.get(
+        "--model", target.get("bot", {}).get("agentSetup", {}).get("launch", {}).get("model", "")
+    )
+    json.dump(state, open(state_path, "w", encoding="utf-8"), ensure_ascii=False)
+    with open(calls_path, "a", encoding="utf-8") as fh:
+        fh.write("edit\t%s\t%s\t%s\n" % (target.get("name", ""), val.get("--model", ""), val.get("--precheck", "")))
+    print("edited " + aid)
+    sys.exit(0)
+
+print("stub orca: unexpected args: " + " ".join(args), file=sys.stderr)
+sys.exit(9)
+PY
+STUB
+chmod +x "$WORK/bin/orca"
+
+cat > "$WORK/stub/sync-runtime.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "sync $*" >> "$STUB_CALLS"
+exit 0
+STUB
+cat > "$WORK/stub/register-project.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "register $*" >> "$STUB_CALLS"
+exit 0
+STUB
+cat > "$WORK/stub/ticket-watch.sh" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in
+  *" --once "*) exit 0 ;;
+esac
+echo "watch $*" >> "$STUB_CALLS"
+exit 0
+STUB
+cat > "$WORK/bin/launchctl" <<'STUB'
+#!/usr/bin/env bash
+echo "launchctl $*" >> "$STUB_CALLS"
+exit 0
+STUB
+chmod +x "$WORK/stub/"*.sh "$WORK/bin/launchctl"
+export INIT_SYNC_RUNTIME="$WORK/stub/sync-runtime.sh"
+export INIT_REGISTER_PROJECT="$WORK/stub/register-project.sh"
+export INIT_TICKET_WATCH="$WORK/stub/ticket-watch.sh"
+for t in scan-claim.sh scan-claim-json.py predicates.sh dev-precheck.sh chief-precheck.sh ticket-brief.sh effective.sh \
+         runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh pipeline; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ORCA_BIN_DIR/$t"
+  chmod +x "$ORCA_BIN_DIR/$t"
+done
+cp "$WORK/stub/ticket-watch.sh" "$ORCA_BIN_DIR/ticket-watch.sh"
+chmod +x "$ORCA_BIN_DIR/ticket-watch.sh"
+
+# 临时项目
+mkproj() { # <dir>
+  mkdir -p "$1/.scratch" "$1/docs/agents"
+  git -C "$1" init -q
+  git -C "$1" config user.email t@example.com
+  git -C "$1" config user.name t
+  printf 'x\n' > "$1/README.md"
+  git -C "$1" add README.md
+  git -C "$1" commit -qm init
+}
+PROJ="$WORK/repo/demo-proj"
+mkdir -p "$(dirname "$PROJ")"
+mkproj "$PROJ"
+
+run() { OUT="$(PATH="$WORK/bin:$PATH" "$INIT" "$@" 2>&1)"; RC=$?; }
+calls() { cat "$STUB_CALLS" 2>/dev/null; }
+
+# --- 用法 ------------------------------------------------------------------
+section '用法与参数'
+new_case '缺少参数'
+run
+[ "$RC" -eq 2 ] && ok '无参数 exit 2' || bad '无参数应 exit 2' "rc=$RC"
+new_case '非法 slug'
+run 'Bad Slug' "$PROJ"
+[ "$RC" -eq 2 ] && ok '非法 slug exit 2' || bad '非法 slug 应 exit 2' "rc=$RC"
+new_case 'help'
+PATH="$WORK/bin:$PATH" "$INIT" --help >/dev/null 2>&1
+[ $? -eq 0 ] && ok '--help exit 0' || bad '--help 应 exit 0'
+
+# --- dry-run ---------------------------------------------------------------
+section 'dry-run 不产生副作用'
+new_case 'dry-run'
+: > "$STUB_CALLS"
+run demo-proj "$PROJ" --dry-run
+[ "$RC" -eq 0 ] && ok 'dry-run exit 0' || bad 'dry-run exit 0' "rc=$RC $OUT"
+[ -f "$ORCA_TICKET_WATCH_DIR/demo-proj.conf" ] && bad 'dry-run 不应写 conf' || ok 'dry-run 未写 conf'
+grep -q '^sync .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 sync-runtime 传了 --dry-run' || bad 'dry-run 应给 sync-runtime 传 --dry-run'
+grep -q '^register .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 register 传了 --dry-run' || bad 'dry-run 应给 register 传 --dry-run'
+grep -q '^create' "$STUB_CALLS" && bad 'dry-run 不应建 automation' || ok 'dry-run 未建 automation'
+[ -e "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist" ] && bad 'dry-run 不应写 plist' || ok 'dry-run 未写 plist'
+
+# --- 真实运行（--no-start）--------------------------------------------------
+section '真实运行：5 条 automation + conf + zshrc 网关'
+new_case '首次初始化'
+: > "$STUB_CALLS"
+run demo-proj "$PROJ" --watcher zshrc --no-start
+[ "$RC" -eq 0 ] && ok '退出 0' || bad '应 exit 0' "rc=$RC $OUT"
+grep -q "^sync .*--project $PROJ" "$STUB_CALLS" && ok '调用 sync-runtime --project' || bad '应调用 sync-runtime --project'
+grep -q "^register .*add demo-proj $PROJ" "$STUB_CALLS" && ok '调用 register-project add' || bad '应调用 register-project add'
+for n in 'Frontier 扫描 · demo-proj' '待评审扫描 · demo-proj' '待验收扫描 · demo-proj' '待合并扫描 · demo-proj' '退回票分诊 · demo-proj'; do
+  grep -q "^create	$n	" "$STUB_CALLS" && ok "已建 $n" || bad "应建 $n"
+done
+grep -q "^create	Frontier 扫描 · demo-proj	dev-butler	$FRONTIER_SCAN_MODEL	" "$STUB_CALLS" \
+  && ok 'Frontier 默认模型来自单一源 FRONTIER_SCAN_MODEL' || bad 'Frontier 默认模型与单一源不一致' "$(grep '^create	Frontier' "$STUB_CALLS" | head -1)"
+grep -q "^create	待评审扫描 · demo-proj	review-butler	$REVIEW_SCAN_MODEL	" "$STUB_CALLS" \
+  && ok 'review 默认模型来自单一源 REVIEW_SCAN_MODEL' || bad 'review 默认模型与单一源不一致' "$(grep '^create	待评审' "$STUB_CALLS" | head -1)"
+grep -q "^create	待验收扫描 · demo-proj	qa-butler	$QA_SCAN_MODEL	" "$STUB_CALLS" \
+  && ok 'qa 默认模型来自单一源 QA_SCAN_MODEL' || bad 'qa 默认模型与单一源不一致' "$(grep '^create	待验收' "$STUB_CALLS" | head -1)"
+grep -q "^create	待合并扫描 · demo-proj	merge-butler	$MERGE_SCAN_MODEL	" "$STUB_CALLS" \
+  && ok 'merge 默认模型来自单一源 MERGE_SCAN_MODEL' || bad 'merge 默认模型与单一源不一致' "$(grep '^create	待合并' "$STUB_CALLS" | head -1)"
+grep -q "^create	退回票分诊 · demo-proj	spec-butler	$SPEC_SCAN_MODEL	" "$STUB_CALLS" \
+  && ok 'spec 默认模型来自单一源 SPEC_SCAN_MODEL' || bad 'spec 默认模型与单一源不一致' "$(grep '^create	退回票' "$STUB_CALLS" | head -1)"
+CONF="$ORCA_TICKET_WATCH_DIR/demo-proj.conf"
+[ -f "$CONF" ] && ok '已写 watcher conf' || bad '缺 watcher conf'
+grep -qx "project=$PROJ" "$CONF" 2>/dev/null && ok 'conf project 行' || bad 'conf project 不对'
+grep -qx 'dev=auto-1' "$CONF" 2>/dev/null && ok 'conf dev UUID' || bad 'conf dev UUID 不对' "$(cat "$CONF" 2>/dev/null)"
+grep -qx 'spec=auto-5' "$CONF" 2>/dev/null && ok 'conf spec UUID' || bad 'conf spec UUID 不对'
+grep -qx 'interval=2' "$CONF" 2>/dev/null && ok 'conf interval=2' || bad 'conf 缺 interval=2'
+grep -q '^log=' "$CONF" 2>/dev/null && ok 'conf log 行' || bad 'conf 缺 log 行'
+grep -qx 'default_branch=main' "$CONF" 2>/dev/null && ok 'conf 默认写 default_branch' || bad 'conf 缺 default_branch 行'
+grep -q 'orca ticket-watch gateway' "$ORCA_ZSH_GATEWAY_FILE" && ok '追加 zshrc 网关块' || bad '应追加 zshrc 网关块'
+grep -Fq "\"$WORK/stub/ticket-watch.sh\" --config" "$ORCA_ZSH_GATEWAY_FILE" && ok 'zshrc 网关指向当前 WATCH_BIN' || bad 'zshrc 网关未指向当前脚本' "$(grep -n 'ticket-watch.sh' "$ORCA_ZSH_GATEWAY_FILE")"
+grep -q '^watch ' "$STUB_CALLS" && bad '--no-start 不应启动 watcher' || ok '--no-start 未启动 watcher'
+
+section '幂等重跑'
+new_case '第二次运行'
+BEFORE="$(grep -c '^create' "$STUB_CALLS")"
+# 篡改已有 gateway 块为旧脚本路径，验证重跑是「原位更新」而不是跳过/追加
+python3 - "$ORCA_ZSH_GATEWAY_FILE" "$WORK/stub/ticket-watch.sh" <<'PY'
+import sys
+p, cur = sys.argv[1], sys.argv[2]
+s = open(p, encoding='utf-8').read()
+s = s.replace(cur, '/old/bin/ticket-watch.sh')
+open(p, 'w', encoding='utf-8').write(s)
+PY
+run demo-proj "$PROJ" --watcher zshrc --no-start
+[ "$RC" -eq 0 ] && ok '重跑 exit 0' || bad '重跑 exit 0' "rc=$RC $OUT"
+AFTER="$(grep -c '^create' "$STUB_CALLS")"
+[ "$BEFORE" -eq "$AFTER" ] && ok '已存在的 automation 不重复创建' || bad "跳过已有 automation（${BEFORE} → ${AFTER}）"
+[ "$(grep -c '^# >>> orca ticket-watch gateway' "$ORCA_ZSH_GATEWAY_FILE")" -eq 1 ] && ok 'zshrc 网关块不重复追加' || bad 'zshrc 网关块重复'
+grep -Fq "\"$WORK/stub/ticket-watch.sh\" --config" "$ORCA_ZSH_GATEWAY_FILE" && ok '重跑更新 gateway 指向当前脚本' || bad '重跑未更新 gateway 脚本路径'
+grep -q '/old/bin/ticket-watch.sh' "$ORCA_ZSH_GATEWAY_FILE" && bad 'gateway 旧路径已清掉' || ok 'gateway 旧路径已清掉'
+printf '%s\n' "$OUT" | grep -q '已更新 .*ticket-watch 网关块' && ok '输出写明原位更新 gateway 块' || bad '输出应写明更新 gateway 块' "$OUT"
+
+# --- --nightly / --model 覆盖 ------------------------------------------------
+section '--nightly 与模型覆盖'
+new_case 'nightly'
+: > "$STUB_CALLS"
+run demo-nightly "$PROJ" --nightly --model opencode-go/custom-model --spec-model opencode/custom-spec --no-start
+[ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
+grep -q '^create	夜间回归 · demo-nightly	qa-butler	opencode-go/custom-model	' "$STUB_CALLS" && ok '建了夜间回归' || bad '应建夜间回归'
+grep -q '^create	Frontier 扫描 · demo-nightly	dev-butler	opencode-go/custom-model	' "$STUB_CALLS" && ok '--model 覆盖生效' || bad '--model 覆盖未生效'
+grep -q '^create	退回票分诊 · demo-nightly	spec-butler	opencode/custom-spec	' "$STUB_CALLS" && ok '--spec-model 覆盖生效' || bad '--spec-model 覆盖未生效'
+[ "$(grep -c '^create' "$STUB_CALLS")" -eq 6 ] && ok '共 6 条' || bad '应有 6 条 automation'
+
+# --- TCC 路径自动选 zshrc / 非 TCC 选 launchd --------------------------------
+section 'watcher 模式'
+new_case 'launchd'
+: > "$STUB_CALLS"
+LAUNCH_PROJ="$WORK/repo/launch-proj"
+mkproj "$LAUNCH_PROJ"
+run launch-proj "$LAUNCH_PROJ" --watcher launchd --no-start
+[ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
+PLIST="$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.launch-proj.plist"
+[ -f "$PLIST" ] && ok '已写 plist' || bad '缺 plist'
+grep -q '<string>local.orca.ticket-watch.launch-proj</string>' "$PLIST" 2>/dev/null && ok 'plist Label' || bad 'plist Label 不对'
+grep -q "$ORCA_TICKET_WATCH_DIR/launch-proj.conf" "$PLIST" 2>/dev/null && ok 'plist 指向 conf' || bad 'plist 未指向 conf'
+grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && ok 'plist 指向当前 WATCH_BIN' || bad 'plist 未指向当前脚本' "$(grep -n 'ticket-watch.sh' "$PLIST" 2>/dev/null)"
+grep -q '^launchctl bootstrap' "$STUB_CALLS" && bad '--no-start 不应 bootstrap' || ok '--no-start 未 bootstrap'
+PLIST_SHA1="$(shasum -a 256 "$PLIST" | awk '{print $1}')"
+run launch-proj "$LAUNCH_PROJ" --watcher launchd --no-start
+[ "$RC" -eq 0 ] && ok 'launchd 重跑 exit 0' || bad 'launchd 重跑 exit 0' "rc=$RC"
+PLIST_SHA2="$(shasum -a 256 "$PLIST" | awk '{print $1}')"
+[ "$PLIST_SHA1" = "$PLIST_SHA2" ] && ok '重复跑 plist 内容不变（幂等）' || bad '重复跑 plist 内容变了'
+printf '%s\n' "$OUT" | grep -q 'plist 已是最新' && ok '重复跑提示 plist 已是最新' || bad '重复跑应提示 plist 已是最新' "$OUT"
+# 脚本路径变更时 plist 要原位更新到当前脚本
+ALT_TW="$WORK/stub/ticket-watch-alt.sh"
+cp "$WORK/stub/ticket-watch.sh" "$ALT_TW"; chmod +x "$ALT_TW"
+OUT="$(PATH="$WORK/bin:$PATH" INIT_TICKET_WATCH="$ALT_TW" "$INIT" launch-proj "$LAUNCH_PROJ" --watcher launchd --no-start 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok '换脚本路径重跑 exit 0' || bad '换脚本路径重跑 exit 0' "rc=$RC"
+grep -Fq "<string>$ALT_TW</string>" "$PLIST" 2>/dev/null && ok 'plist 原位更新到当前脚本' || bad 'plist 未更新到当前脚本'
+grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && bad 'plist 旧脚本路径已清掉' || ok 'plist 旧脚本路径已清掉'
+
+new_case 'TCC auto'
+: > "$STUB_CALLS"
+TCC_PROJ="$HOME/Documents/tcc-proj"
+mkproj "$TCC_PROJ"
+run tcc-proj "$TCC_PROJ" --no-start
+[ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
+printf '%s\n' "$OUT" | grep -q 'watcher 模式：zshrc' && ok 'Documents 下自动选 zshrc' || bad '应自动选 zshrc' "$(printf '%s\n' "$OUT" | grep 'watcher 模式')"
+
+new_case 'watcher none'
+: > "$STUB_CALLS"
+run none-proj "$PROJ" --no-watcher
+[ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
+[ -f "$ORCA_TICKET_WATCH_DIR/none-proj.conf" ] && ok '仍写 conf' || bad '应写 conf'
+grep -q '^watch ' "$STUB_CALLS" && bad '--no-watcher 不应启动' || ok '--no-watcher 未启动'
+
+new_case '.scratch 被忽略'
+IGN_PROJ="$WORK/repo/ignored-proj"
+mkproj "$IGN_PROJ"
+printf '.scratch\n' > "$IGN_PROJ/.gitignore"
+run ignored-proj "$IGN_PROJ" --no-start
+[ "$RC" -ne 0 ] && ok 'exit 非 0' || bad '应失败'
+printf '%s\n' "$OUT" | grep -q '被 .gitignore 忽略' && ok '提示被忽略' || bad '应提示 .scratch 被忽略' "$OUT"
+
+# --- 非 main 默认分支：显式 branch 与 origin/HEAD 不一致时 WARN + 修复指引 ----------------
+section '非 main 默认分支：显式 branch 与 origin/HEAD 不一致'
+new_case 'branch-mismatch-warn'
+BRANCH_PROJ="$WORK/repo/branch-proj"
+mkproj "$BRANCH_PROJ"
+git -C "$BRANCH_PROJ" update-ref refs/remotes/origin/main HEAD
+git -C "$BRANCH_PROJ" update-ref refs/remotes/origin/sync/v0.4.2 HEAD
+git -C "$BRANCH_PROJ" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+: > "$STUB_CALLS"
+run branch-proj "$BRANCH_PROJ" sync/v0.4.2 --watcher zshrc --no-start
+[ "$RC" -eq 0 ] && ok '显式非 main 分支初始化 exit 0' || bad '显式非 main 分支初始化应 exit 0' "rc=$RC $OUT"
+printf '%s\n' "$OUT" | grep -q 'WARN: 默认分支不一致.*sync/v0\.4\.2.*origin/HEAD 指向 main' && ok '显式 branch 与 origin/HEAD 不一致打印 WARN' || bad '应打印默认分支不一致 WARN' "$OUT"
+printf '%s\n' "$OUT" | grep -q 'remote set-head origin sync/v0\.4\.2' && ok 'WARN 给出 set-head origin <branch> 修复命令' || bad 'WARN 缺修复命令' "$OUT"
+printf '%s\n' "$OUT" | grep -q '不要用 -a' && ok 'WARN 提醒不要用 set-head -a' || bad 'WARN 缺不要用 -a 提醒' "$OUT"
+printf '%s\n' "$OUT" | grep -q '已自动对齐本地 origin/HEAD' && ok 'init 非 dry-run 自动对齐本地 origin/HEAD' || bad '未自动对齐本地 origin/HEAD' "$OUT"
+[ "$(git -C "$BRANCH_PROJ" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" = 'refs/remotes/origin/sync/v0.4.2' ] && ok '本地 origin/HEAD 已对齐 sync/v0.4.2（不改远端默认）' || bad '本地 origin/HEAD 未对齐' "$(git -C "$BRANCH_PROJ" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null)"
+CONF2="$ORCA_TICKET_WATCH_DIR/branch-proj.conf"
+grep -qx 'default_branch=sync/v0.4.2' "$CONF2" 2>/dev/null && ok 'watcher conf 写 default_branch=sync/v0.4.2' || bad 'watcher conf default_branch 不对' "$(cat "$CONF2" 2>/dev/null)"
+grep -q "^register .*add branch-proj $BRANCH_PROJ sync/v0\.4\.2" "$STUB_CALLS" && ok '显式分支传给 register-project' || bad '显式分支未传给 register-project' "$(cat "$STUB_CALLS")"
+
+# --- --sync：刷新已登记项目 ------------------------------------------------
+section '--sync 刷新已有项目'
+SYNC_PROJ="$WORK/repo/sync-proj"
+mkproj "$SYNC_PROJ"
+mkdir -p "$SYNC_PROJ/scripts"
+printf '#!/usr/bin/env bash\necho old\n' > "$SYNC_PROJ/scripts/ticket.sh"
+printf '#!/usr/bin/env bash\necho old\n' > "$SYNC_PROJ/scripts/predicates.sh"
+chmod +x "$SYNC_PROJ/scripts/ticket.sh" "$SYNC_PROJ/scripts/predicates.sh"
+
+new_case '先建初始 automation'
+: > "$STUB_CALLS"
+run sync-proj "$SYNC_PROJ" --watcher zshrc --no-start
+[ "$RC" -eq 0 ] && ok '首次 exit 0' || bad '首次应 exit 0' "rc=$RC $OUT"
+[ "$(grep -c '^create' "$STUB_CALLS")" -eq 5 ] && ok '首次建 5 条 automation' || bad '首次应建 5 条 automation'
+
+# 把 automation 改成旧 prompt / 旧模型，模拟漂移
+python3 - "$STUB_STATE" <<'PY'
+import json, sys
+p = sys.argv[1]
+s = json.load(open(p, encoding='utf-8'))
+for a in s['result']['automations']:
+    a['prompt'] = 'OLD PROMPT'
+    a.setdefault('bot', {}).setdefault('agentSetup', {}).setdefault('launch', {})['model'] = 'old-model'
+json.dump(s, open(p, 'w', encoding='utf-8'), ensure_ascii=False)
+PY
+
+new_case '--sync 更新已有 automation 与项目脚本'
+: > "$STUB_CALLS"
+run sync-proj "$SYNC_PROJ" --sync --watcher zshrc --no-start
+[ "$RC" -eq 0 ] && ok '--sync exit 0' || bad '--sync 应 exit 0' "rc=$RC $OUT"
+[ "$(grep -c '^create' "$STUB_CALLS")" -eq 0 ] && ok '--sync 不重复创建 automation' || bad '--sync 不应重复创建'
+[ "$(grep -c '^edit' "$STUB_CALLS")" -eq 5 ] && ok '--sync 更新 5 条 automation' || bad '--sync 应更新 5 条 automation' "$(grep -c '^edit' "$STUB_CALLS")"
+grep -q '^edit	待评审扫描 · sync-proj	'"$REVIEW_SCAN_MODEL"'	' "$STUB_CALLS" && ok 'review 模型按单一源更新' || bad 'review 模型未按单一源更新' "$(grep '^edit	待评审' "$STUB_CALLS" | head -1)"
+cmp -s "$ROOT/scripts/ticket.sh" "$SYNC_PROJ/scripts/ticket.sh" && ok '项目 ticket.sh 覆盖同步' || bad '项目 ticket.sh 未同步'
+cmp -s "$ROOT/scripts/predicates.sh" "$SYNC_PROJ/scripts/predicates.sh" && ok '项目 predicates.sh 覆盖同步' || bad '项目 predicates.sh 未同步'
+[ -x "$SYNC_PROJ/scripts/ticket.sh" ] && [ -x "$SYNC_PROJ/scripts/predicates.sh" ] && ok '项目脚本可执行位保留' || bad '项目脚本缺少可执行位'
+python3 - "$STUB_STATE" "$FRONTIER_SCAN_MODEL" "$REVIEW_SCAN_MODEL" "$QA_SCAN_MODEL" "$MERGE_SCAN_MODEL" "$SPEC_SCAN_MODEL" <<'PY' && ok 'prompt 模板为当前版本（含 --adopt / qa-tier / Owner 裁定）' || bad 'prompt 模板未更新'
+import json, sys
+s = json.load(open(sys.argv[1], encoding='utf-8'))
+by = {a['name']: a for a in s['result']['automations']}
+checks = [
+    ('Frontier 扫描 · sync-proj', ['project: sync-proj', 'dev.lock', '不驻留等 worker'], sys.argv[2]),
+    ('待评审扫描 · sync-proj', ['--adopt'], sys.argv[3]),
+    ('待验收扫描 · sync-proj', ['qa-tier.sh suggest', 'qa-tier.sh budget'], sys.argv[4]),
+    ('待合并扫描 · sync-proj', ['--adopt'], sys.argv[5]),
+    ('退回票分诊 · sync-proj', ['## Owner 裁定', '--adopt'], sys.argv[6]),
+]
+for name, needles, model in checks:
+    a = by.get(name)
+    assert a, name
+    assert a.get('prompt', '').startswith('project: sync-proj')
+    assert a.get('prompt', '') != 'OLD PROMPT'
+    for n in needles:
+        assert n in a['prompt'], (name, n)
+    assert a['bot']['agentSetup']['launch']['model'] == model, (name, a['bot']['agentSetup']['launch']['model'], model)
+PY
+
+new_case '--sync --dry-run 不写盘'
+: > "$STUB_CALLS"
+run sync-proj "$SYNC_PROJ" --sync --watcher zshrc --no-start --dry-run
+[ "$RC" -eq 0 ] && ok 'dry-run exit 0' || bad 'dry-run 应 exit 0' "rc=$RC $OUT"
+grep -q '^edit' "$STUB_CALLS" && bad 'dry-run 不应 edit automation' || ok 'dry-run 未 edit automation'
+printf '%s\n' "$OUT" | grep -q '（dry-run）会更新' && ok 'dry-run 提示将更新 automation' || bad 'dry-run 应提示更新' "$OUT"
+
+section 'sync-project.sh 按 slug 查注册表'
+SYNC_WRAP="$ROOT/scripts/sync-project.sh"
+if [ -x "$SYNC_WRAP" ]; then
+  REG="$WORK/registry-sync.md"
+  printf '# x\n\n## 项目\n\n| slug | path | remote | default_branch |\n|---|---|---|---|\n| sync-proj | %s | r | main |\n' "$SYNC_PROJ" > "$REG"
+  new_case '未知 slug'
+  OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG" "$SYNC_WRAP" no-such 2>&1)"; RC=$?
+  [ "$RC" -ne 0 ] && ok '未知 slug exit 非 0' || bad '未知 slug 应失败'
+  printf '%s\n' "$OUT" | grep -q '未在注册表登记' && ok '未知 slug 明确报错' || bad '未知 slug 报错不清' "$OUT"
+  new_case '按 slug 调用 init-project --sync'
+  : > "$STUB_CALLS"
+  OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG" "$SYNC_WRAP" sync-proj --dry-run --no-start 2>&1)"; RC=$?
+  [ "$RC" -eq 0 ] && ok 'sync-project exit 0' || bad 'sync-project 应 exit 0' "rc=$RC $OUT"
+  printf '%s\n' "$OUT" | grep -q '（dry-run）会更新' && ok 'wrapper 走到 --sync 路径' || bad 'wrapper 未走 --sync' "$OUT"
+  printf '%s\n' "$OUT" | grep -q 'WARN' && bad '分支一致时不应 WARN' "$OUT" || ok '分支一致时无 WARN'
+
+  new_case 'sync-project：注册表 default_branch 与 origin/HEAD 不一致 WARN'
+  git -C "$SYNC_PROJ" update-ref refs/remotes/origin/main HEAD 2>/dev/null || true
+  git -C "$SYNC_PROJ" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  REG2="$WORK/registry-sync-branch.md"
+  printf '# x\n\n## 项目\n\n| slug | path | remote | default_branch |\n|---|---|---|---|\n| sync-proj | %s | r | sync/v0.4.2 |\n' "$SYNC_PROJ" > "$REG2"
+  : > "$STUB_CALLS"
+  OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG2" "$SYNC_WRAP" sync-proj --dry-run --no-start 2>&1)"; RC=$?
+  [ "$RC" -eq 0 ] && ok 'sync-project 分支不一致 dry-run exit 0' || bad 'sync-project 应 exit 0' "rc=$RC $OUT"
+  printf '%s\n' "$OUT" | grep -q 'WARN: sync-project: 注册表 default_branch=sync/v0\.4\.2 与本地 origin/HEAD=main 不一致' && ok 'sync-project 打印注册表 vs origin/HEAD WARN' || bad 'sync-project 缺 WARN' "$OUT"
+  printf '%s\n' "$OUT" | grep -q 'remote set-head origin sync/v0\.4\.2' && ok 'sync-project WARN 给出修复命令' || bad 'sync-project WARN 缺修复命令' "$OUT"
+  grep -q "^register .*add sync-proj $SYNC_PROJ sync/v0\.4\.2" "$STUB_CALLS" && ok 'sync-project 把注册表分支传给 init --sync' || bad 'sync-project 未传注册表分支' "$(cat "$STUB_CALLS")"
+  [ "$(git -C "$SYNC_PROJ" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" = 'refs/remotes/origin/main' ] && ok '--dry-run 不改本地 origin/HEAD' || bad '--dry-run 不应改 origin/HEAD'
+
+  new_case 'init-project --sync 无显式分支时保留注册表分支并 WARN'
+  OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG2" "$INIT" sync-proj "$SYNC_PROJ" --sync --dry-run --no-start 2>&1)"; RC=$?
+  [ "$RC" -eq 0 ] && ok 'init --sync dry-run exit 0' || bad 'init --sync 应 exit 0' "rc=$RC $OUT"
+  printf '%s\n' "$OUT" | grep -q '本次采用 sync/v0\.4\.2.*origin/HEAD 指向 main' && ok 'init --sync 从注册表保留 sync/v0.4.2 并 WARN' || bad 'init --sync 未保留注册表分支/WARN' "$OUT"
+  printf '%s\n' "$OUT" | grep -q 'remote set-head origin sync/v0\.4\.2' && ok 'init --sync WARN 给出修复命令' || bad 'init --sync WARN 缺修复命令' "$OUT"
+else
+  bad 'scripts/sync-project.sh 不存在或不可执行'
+fi
+
+# --- 汇总 ------------------------------------------------------------------
+printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"
+if [ "$FAIL" -gt 0 ]; then
+  printf '%s\n' "$FAILED_NAMES"
+  exit 1
+fi
