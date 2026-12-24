@@ -62,7 +62,7 @@ scripts/
 | `scripts/preflight.sh` | 安装前体检：orca/工具/登录/模型配置/技能/运行时，逐项 PASS/WARN/FAIL 与修复命令 | 人工、`bootstrap.sh` | 否 | 部署 / setup |
 | `scripts/bootstrap.sh` | 一键引导安装（幂等）：preflight → 8 Bot `orca bot create --offer` 引导/等待 → sync-runtime → install-skills → init-global → 收尾自检；`--dry-run`/`--skip-*`/`--no-wait`/`--wait`/`--demo <dir>`/`--with-tests` | 人工（README Quickstart） | 否 | 部署 / setup |
 | `scripts/init-global.sh` | 全局（一次性，幂等）初始化：chief 三条 automation + watcher 守护 + `stall.conf`（写 UUID 保留 min_interval）+ portfolio 目录 + zombie-reap plist + 拉起 stall-watch；`--dry-run`/`--sync`/`--no-start`/`--shadow <slug>` | 人工、`bootstrap.sh` | 否 | 部署 / setup |
-| `scripts/bootstrap.sh` | 一键安装编排（幂等）：preflight → 引导创建 8 个 Bot（提议卡片 + 轮询确认）→ sync-runtime → install-skills → init-global → 可选 demo → 收尾自检；支持 `--dry-run`/`--skip-*`/`--no-wait`/`--wait`/`--demo`/`--with-tests` | 人工、README Quickstart | 否 | 部署 / setup |
+| `scripts/create-demo-project.sh` | 生成最小本地 demo 项目（git 仓库 + 两张示例票 + handoff/ticket.sh/predicates.sh；无需 GitLab/GitHub） | 人工、`bootstrap.sh --demo` | 否 | 部署 / setup |
 | `scripts/init-project.sh` | 新项目一键初始化：handoff/.scratch → 登记 → 5 条 automation → ticket-watch 配置/常驻；`--sync` 刷新已有项目（覆盖项目脚本、更新 automation、重启 watcher） | 人工、`sync-project.sh` | 否 | 部署 / setup |
 | `scripts/sync-project.sh` | 按 slug 查注册表并调用 `init-project.sh <slug> <path> --sync`，刷新已登记项目 | 人工、Bot 运行时 skill `bot-runtime-ops` | 否 | 部署 / setup |
 | `scripts/register-project.sh` | 项目注册表 `~/.orca/bot-projects.md` 增删查校验；装 `ticket.sh`/`predicates.sh` | 人工、`init-project.sh` | 否 | 部署 / setup |
@@ -92,8 +92,8 @@ scripts/
 | `scripts/tests/test-pipeline-launcher.sh` | `scripts/pipeline` 启动器自检：读图物化/缓存/锁/旧路径 | `test-all.sh` / 人工 | 否 | effective |
 | `scripts/tests/test-gate-a.sh` | `gate-a-shadow.sh` 自检：ref 基线/漂移/switch-log/JSON/失败语义 | `test-all.sh` / 人工 | 否 | shadow |
 | `scripts/tests/test-init-global.sh` | `init-global.sh` 自检：help/缺 chief-butler/dry-run/首次创建 4 条/幂等/`--sync`/stall.conf 保留 min_interval/plist/launchctl/stall-watch/`--shadow` | `test-all.sh` / 人工 | 否 | setup |
-| `scripts/tests/test-bootstrap.sh` | `bootstrap.sh` 自检：help/参数校验/dry-run 无副作用/8 Bot 提议与轮询/步骤顺序/失败中止/`--skip-*`/`--demo`/`--with-tests`/health 语义 | `test-all.sh` / 人工 | 否 | setup |
 | `scripts/tests/test-bootstrap.sh` | `bootstrap.sh` 自检（临时 HOME + 桩）：help/参数校验/dry-run 无副作用/8 Bot 创建与等待/步骤顺序/失败传播/`--skip-*`/`--demo`/`--with-tests`/runtime-health drift | `test-all.sh` / 人工 | 否 | setup |
+| `scripts/tests/test-demo-project.sh` | `create-demo-project.sh` 自检：生成物/git origin/本地票闭环/徽章/register-project 兼容/`~` 展开 | `test-all.sh` / 人工 | 否 | setup |
 | `scripts/tests/test-init-project.sh` | `init-project.sh` 与 `sync-project.sh` 自检：登记/automation/`--sync` 刷新/ticket-watch/zshrc/plist 幂等 | `test-all.sh` / 人工 | 否 | setup |
 | `scripts/tests/test-notify.sh` | `notify.sh` 自检：标记写入/去重/failure 优先/原子写/gate 只读/clear/drop | `test-all.sh` / 人工 | 否 | notify |
 | `scripts/tests/test-report-check.sh` | `report-classify.sh` + `report-check.sh` 自检：字段/分类/route/prompt 静态断言 | `test-all.sh` / 人工 | 否 | dev / report |
