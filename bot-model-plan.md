@@ -278,7 +278,7 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 | qa-butler | opencode（V1） | `open-design/deepseek-v4.1-flash` | 默认 | 验收、截图取证（需视觉） |
 | merge-butler | opencode（V1） | `opencode-go/hy4-flash` | 默认 | 合入门禁（2026-12-22 由 free 修正） |
 | architect-butler | opencode2 | `open-design/deepseek-v4-pro` | high | ADR、架构评审 |
-| design-butler | opencode2 | `opencode/deepseek-v4.1-flash-free` ⚠️ | 默认 | 按需设计（漂移，见 10.4） |
+| design-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`DESIGN_BOT_MODEL`，默认 `MODEL_DEEPSEEK_FLASH`） | 默认 | 按需设计（已纳入 model-config.env；live 若仍为 free 见 10.4） |
 | chief-butler | opencode2 | `open-design/deepseek-v4.1-flash-1214` | 默认 | 统筹、派活、升级裁决 |
 
 ### 10.2 Worker 与 Automation（live）
@@ -341,7 +341,7 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 ### 10.4 已知漂移与例外（2026-12-22）
 
 - ~~**merge-butler 会话仍是 free**~~：2026-12-22 已改为 `opencode-go/hy4-flash`，与其待合并扫描一致（owner 确认，见 §9）。
-- **design-butler 会话仍是 free**：`opencode/deepseek-v4.1-flash-free`，无 automation；启用前应先换付费模型。
+- **design-butler 会话模型**：已纳入 `scripts/model-config.env` 的 `DESIGN_BOT_MODEL`（默认 `MODEL_DEEPSEEK_FLASH`）；`runtime-health --check` 的 bot 行核对它（`orca bot list` 不回显模型时仍为 `UNVERIFIABLE`）。若 live 仍为 `opencode/deepseek-v4.1-flash-free`，启用前先在 Orca 里换成 `DESIGN_BOT_MODEL` 的值。
 - ~~**review / chief 用 `-1214`**~~：review 已于 2026-12-22 统一为 `opencode-go/hy4-flash`，与 `model-config.env` 一致。**chief 仍用 `-1214`**（输出上限 32k，未固定版是 128k）；它的两条 automation 是 `runsIn=chat`，只能跟随该会话模型。
 - **eco 试点**：S3 shadow、watcher 守护自 2026-12-22 起用 `-eco`；1–2 天后按漏报、格式、工具调用稳定性决定保留或回退 flash。
 - **chief 两条 automation 不能单独设模型**：`runsIn=chat`，继承 chief chat（`-1214`）。

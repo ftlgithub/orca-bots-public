@@ -21,6 +21,7 @@ scripts/
 ├── stall-watch.sh / stall-notify.sh / shadow-watch.sh / gate-a-shadow.sh / zombie-reap.sh
 ├── runtime-health.sh / runtime-rollback.sh
 ├── check-bot-icons.sh / scan-compare.sh
+├── install-skills.sh         安装仓库自带方法技能到 ~/.agents/skills
 ├── test-all.sh               兼容薄入口（exec scripts/tests/test-all.sh）
 └── tests/                    所有测试（test-*.sh、test_isolation_lib.sh、test-all.sh、test-scripts-index.sh）
 ```
@@ -62,6 +63,7 @@ scripts/
 | `scripts/sync-project.sh` | 按 slug 查注册表并调用 `init-project.sh <slug> <path> --sync`，刷新已登记项目 | 人工、Bot 运行时 skill `bot-runtime-ops` | 否 | 部署 / setup |
 | `scripts/register-project.sh` | 项目注册表 `~/.orca/bot-projects.md` 增删查校验；装 `ticket.sh`/`predicates.sh` | 人工、`init-project.sh` | 否 | 部署 / setup |
 | `scripts/check-bot-icons.sh` | 校验 `assets/bots/` Bot 图标命名/格式/方形/尺寸 | 人工 / 资产维护 | 否 | 工具 |
+| `scripts/install-skills.sh` | 把仓库 `shared/skills/` 的 `grilling`/`to-spec`/`to-tickets` 安装到 `~/.agents/skills/`（`--check`/`--dry-run`/`--force`） | 人工、`bootstrap.sh`、升级后 | 否 | 部署 / setup |
 | `scripts/scan-compare.sh` | 双源比对 grep(.scratch) vs board CLI 的票状态；切扫描前评估 | 人工 / shadow 评估 | 否 | 工具 / effective |
 | `scripts/ticket.sh` | 票操作单写者：选票/claim/status（端口+round）/comment/release/close，local/GitHub | Bot 会话、`merge-once.sh`、项目内副本 | 否（分发到项目 `scripts/ticket.sh`） | 状态机；需同目录 `predicates.sh` |
 | `scripts/test-all.sh` | 兼容薄入口：`exec scripts/tests/test-all.sh`（不保留第二套实现） | 人工 / CI | 否 | tests（兼容入口，≤6 行） |

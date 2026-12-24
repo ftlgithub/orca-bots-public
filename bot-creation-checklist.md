@@ -32,7 +32,7 @@
 - [x] 登录 `glab`：`glab auth login --hostname gitlab.example.com --insecure-storage`（跳 Keychain，避免 macOS 弹窗卡死；已登录为 `your-account`）。验证：`glab auth status --hostname gitlab.example.com`。
 - [x] 配置 `glab` 为 git credential helper：`git config --global credential."https://gitlab.example.com".helper '!glab auth git-credential'`（已配，HTTPS push 免交互）。
 - [ ] 把本目录 `handoff.md` **v2.0** 覆盖到项目 `docs/agents/handoff.md`（替换旧 GitHub 版）。
-- [ ] 技能可加载（本机路径 `~/.agents/skills/`）：`grilling`（可自动加载，显式入口 `grill-me`）；`to-spec`、`to-tickets`（带 `disable-model-invocation: true`，不出现在技能列表，需按 ID 显式加载）；`poteto-mode`（可选/已不再强制 worker 加载，本机 v2 路径 `~/.config-v2/opencode/skills/`，保留作回滚）；`ticket-runner`（单 agent 全流程，五 Bot 编排里不用）。
+- [ ] 技能可加载：先跑 `./scripts/install-skills.sh --check`（从仓库 `shared/skills/` 安装到 `~/.agents/skills/`）；`grilling`（可自动加载，显式入口 `grill-me`）；`to-spec`、`to-tickets`（带 `disable-model-invocation: true`，不出现在技能列表，需按 ID 显式加载）；`poteto-mode`（可选/已不再强制 worker 加载，本机 v2 路径 `~/.config-v2/opencode/skills/`，保留作回滚）；`ticket-runner`（单 agent 全流程，五 Bot 编排里不用）。
 - [ ] Orca 运行中：`orca status` → `runtimeState: ready`。
 - [ ] 记下目标 worktree：`orca worktree ps` 里的 `name:<displayName>`。
 - [ ] 项目里 `scripts/ticket.sh` 可执行（`register-project.sh add` 会自动复制；也可按 `agent-runbook.md` 3.1 手动装）。

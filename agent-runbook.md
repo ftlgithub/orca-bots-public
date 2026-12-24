@@ -54,13 +54,11 @@ ls ~/.trae-cn/skills/frontend-design/SKILL.md              # 可选
 
 ### 0.2 方法技能（GRILL / SPEC / TICKETS / 派工用）
 
-`phases/grill.md`、`phases/spec.md`、`phases/tickets.md` 是薄壳，只写项目增量；方法正文在全局技能里。这些技能**不在本仓库**，`sync-runtime.sh` 也不同步，换机器要单独确认（`poteto-mode` 已不再强制、可选保留作回滚）：
+`phases/grill.md`、`phases/spec.md`、`phases/tickets.md` 是薄壳，只写项目增量；方法正文在全局技能 `~/.agents/skills/`。`grilling` / `to-spec` / `to-tickets` 已 vendor 在仓库 `shared/skills/`，用 `scripts/install-skills.sh`（`bootstrap.sh` 自动调用）安装，`sync-runtime.sh` 不同步全局目录；`poteto-mode` 已不再强制、可选保留作回滚：
 
 ```bash
-for p in "$HOME/.agents/skills/grilling" \
-         "$HOME/.agents/skills/to-spec" \
-         "$HOME/.agents/skills/to-tickets" \
-         "$HOME/.config-v2/opencode/skills/poteto-mode"; do
+./scripts/install-skills.sh --check
+for p in "$HOME/.config-v2/opencode/skills/poteto-mode"; do
   test -f "$p/SKILL.md" && echo "ok ${p##*/}" || echo "MISSING $p"
 done
 ```
@@ -70,7 +68,7 @@ done
 | 情况 | 动作 |
 |---|---|
 | `grilling` / `to-spec` / `to-tickets` 都在 | 继续（`poteto-mode` 可选，不再强制） |
-| 缺 `grilling` / `to-spec` / `to-tickets` | 从另一台机器拷 `~/.agents/skills/<id>/`；它们是纯 markdown，没有运行时依赖 |
+| 缺 `grilling` / `to-spec` / `to-tickets` | 跑 `./scripts/install-skills.sh`（从 `shared/skills/<id>/` 安装；纯 markdown，没有运行时依赖） |
 | 缺 `poteto-mode`（可选） | 仅在临时回滚到 poteto 模式时需要：拷 `~/.config-v2/opencode/skills/poteto-mode/`；当前 worker 默认不加载，缺了不影响派工 |
 
 三个要点：
@@ -782,7 +780,7 @@ kill 后几秒内状态变 `done`。对话正文存在 opencode 自己的存储�
 | 东西 | 位置 | 换机器 |
 |---|---|---|
 | SOUL / phases / refs / scripts / 文档 | 本仓库 | ✅ git 同步 |
-| 方法技能（`grilling` / `to-spec` / `to-tickets`；`poteto-mode` 可选/已不再强制） | `~/.agents/skills/`、`~/.config-v2/opencode/skills/` | ❌ 手工拷，见 §0.2 |
+| 方法技能（`grilling` / `to-spec` / `to-tickets`；`poteto-mode` 可选/已不再强制） | `~/.agents/skills/`（仓库 `shared/skills/` 自带）、`~/.config-v2/opencode/skills/` | `install-skills.sh` 安装，见 §0.2 |
 | 5 条 automation（UUID、cron、precheck） | Orca 本机数据库 | ❌ UUID 每台不同，必须重建 |
 | `~/.orca/ticket-watch/<slug>.conf` | 本机 | ❌ 里面写着 UUID |
 | 监听器状态快照 `status.tsv` | 本机 | ❌ 新机器首次只 seed，不补触发 |

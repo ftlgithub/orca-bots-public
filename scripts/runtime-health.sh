@@ -77,7 +77,7 @@ run_models_check() {
   "$orca" bot list --json >"$tmp/bots.json" 2>"$tmp/bots.err" || bots_ok=0
   export WORKER_MODEL="${WORKER_MODEL:-}" DEV_BOT_MODEL="${DEV_BOT_MODEL:-}" QA_BOT_MODEL="${QA_BOT_MODEL:-}"
   export REVIEW_BOT_MODEL="${REVIEW_BOT_MODEL:-}" MERGE_BOT_MODEL="${MERGE_BOT_MODEL:-}" SPEC_BOT_MODEL="${SPEC_BOT_MODEL:-}"
-  export ARCHITECT_BOT_MODEL="${ARCHITECT_BOT_MODEL:-}" ARCHITECT_BOT_EFFORT="${ARCHITECT_BOT_EFFORT:-}" CHIEF_BOT_MODEL="${CHIEF_BOT_MODEL:-}"
+  export ARCHITECT_BOT_MODEL="${ARCHITECT_BOT_MODEL:-}" ARCHITECT_BOT_EFFORT="${ARCHITECT_BOT_EFFORT:-}" CHIEF_BOT_MODEL="${CHIEF_BOT_MODEL:-}" DESIGN_BOT_MODEL="${DESIGN_BOT_MODEL:-}"
   export FRONTIER_SCAN_MODEL="${FRONTIER_SCAN_MODEL:-}" REVIEW_SCAN_MODEL="${REVIEW_SCAN_MODEL:-}" QA_SCAN_MODEL="${QA_SCAN_MODEL:-}"
   export MERGE_SCAN_MODEL="${MERGE_SCAN_MODEL:-}" SPEC_SCAN_MODEL="${SPEC_SCAN_MODEL:-}" NIGHTLY_SCAN_MODEL="${NIGHTLY_SCAN_MODEL:-}"
   python3 - "$tmp/autos.json" "$autos_ok" "$tmp/autos.err" "$tmp/bots.json" "$bots_ok" "$tmp/bots.err" <<'PY' || rc=$?
@@ -168,6 +168,7 @@ bot_expected = [
     ("spec-butler", env("SPEC_BOT_MODEL"), ""),
     ("architect-butler", env("ARCHITECT_BOT_MODEL"), env("ARCHITECT_BOT_EFFORT")),
     ("chief-butler", env("CHIEF_BOT_MODEL"), ""),
+    ("design-butler", env("DESIGN_BOT_MODEL"), ""),
 ]
 bots = []
 if bots_ok != "1":

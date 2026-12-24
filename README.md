@@ -11,7 +11,7 @@
 ## 当前状态（2026-12-22）
 
 - **8 个 Bot**：五个常驻流程 Bot（`spec` / `dev` / `review` / `qa` / `merge`）+ 三个按需 Bot（`architect-butler`、`chief-butler`、`design-butler`）。按需 Bot 不参与 `.scratch` 票状态机；当前 `chief` 有每日计划/摘要、每 2 小时停滞观察、停滞告警三条 automation（后两条继承 chief chat），`architect` / `design` 无 automation。
-- 交接 SOP 为 `handoff.md` **v2.5**，流程总览为 `workflow.md` v1.5；SOUL 均为「常驻 router + `phases/` + `refs/`」，共享规则来自 `shared/refs/`，共享技能来自 `shared/skills/`。`phases/` 只写项目增量，GRILL / SPEC / TICKETS 方法正文在全局技能 `~/.agents/skills/`。
+- 交接 SOP 为 `handoff.md` **v2.5**，流程总览为 `workflow.md` v1.5；SOUL 均为「常驻 router + `phases/` + `refs/`」，共享规则来自 `shared/refs/`，共享技能来自 `shared/skills/`。`phases/` 只写项目增量，GRILL / SPEC / TICKETS 方法正文来自仓库 `shared/skills/`（`scripts/install-skills.sh` 安装到 `~/.agents/skills/`）。
 - worker 侧已改为内联的 Matt implement/tdd 精简纪律（不再强制加载 `poteto-mode`，保留作回滚），票面新增 `**测试 seam:**` 契约，见 `docs/worker-implement-tdd-proposal-20261221.md` 与 `dev-butler/refs/worker-contract.md`。
 - **多项目模型 C**：按 `~/.orca/bot-projects.md` 登记。文档快照见 `bot-model-plan.md` §10.2：6 个项目（`acme-ext`、`acme-mobile`、`acme-lib`、`orca-bots`、`acme-plugin`、`acme-api`）共 35 条 automation（每项目 5 条扫描 = 30，另加 S3 shadow、watcher 守护与 chief 3 条）。
 - **模型**：spec / dev / QA / chief 及 worker 走 `open-design`（`deepseek-v4.1-flash`，chief 为 `-1214`），review / merge 走 `opencode-go/hy4-flash`，architect 为 `open-design/deepseek-v4-pro`（effort high）；模型单一源是 `scripts/model-config.env`，完整矩阵与已知漂移见 `bot-model-plan.md` §10。不再把 free 模型接回 automation。
@@ -32,7 +32,7 @@
 | `merge-butler` | 合并管家：门禁 + 复测 → merge → `done` → 清理 | 定时扫 `ready-to-merge` | `opencode-go/hy4-flash`（V1 agent） |
 | `architect-butler` | 按需架构师：定模型、定结构、记 ADR / GLOSSARY；不进状态机 | 人工 / Slack `@`；无 automation | `open-design/deepseek-v4-pro`（effort high） |
 | `chief-butler` | 项目统筹：跨项目排优先级、写 plan；值守只读上报、故障点名架构师；不派工不改票 | 每日 9:00 / 18:00（`chief-precheck.sh`）；停滞告警 | `open-design/deepseek-v4.1-flash-1214` |
-| `design-butler` | 按需设计管家：UI/UX 方向、状态矩阵、设计系统、独立评审；不改票 | 人工 / Slack `@`；无 automation | `opencode/deepseek-v4.1-flash-free` ⚠️ 已知漂移 |
+| `design-butler` | 按需设计管家：UI/UX 方向、状态矩阵、设计系统、独立评审；不改票 | 人工 / Slack `@`；无 automation | `DESIGN_BOT_MODEL`（单一源默认 `open-design/deepseek-v4.1-flash`） |
 
 ## 文件
 
@@ -111,9 +111,9 @@ SOUL 是常驻路由，阶段细则在 `phases/`，共享规则在 `refs/`（含
 **改 Bot 行为的入口只有本仓库**：改 `SOUL.md` / `phases/` / `refs/` / `<bot>/scripts/` / `shared/` / `scripts/` → `--check` → 同步 → 开新 chat。`--check` 发现运行时那份更新时会标「运行版较新」，表示有改动没回流仓库，先合并再同步，别直接用运行版覆盖。改了 `ticket-watch.sh` / `stall-watch.sh` 需重启对应常驻进程。
 
 **技能说明**：
-- 方法技能 `grilling`、`to-spec`、`to-tickets` 在 `~/.agents/skills/`（OpenCode 的全局兼容源）；`poteto-mode` 在 `~/.config-v2/opencode/skills/`，**可选/已不再强制 worker 加载**，保留作回滚。Worker 现在按内联 implement/tdd 纪律实现，不依赖外部 tdd skill。这些全局技能由 opencode 发现，`sync-runtime.sh` 不碰，换机器按 [`agent-runbook.md`](./agent-runbook.md) §0.2 确认。
+- 方法技能 `grilling`、`to-spec`、`to-tickets` 已从上游 `mattpocock/skills`（MIT，见 `NOTICE`）vendor 进 `shared/skills/`；`scripts/install-skills.sh`（`bootstrap.sh` 会自动调用）把它们安装到 `~/.agents/skills/`（OpenCode 的全局兼容源，已存在且内容相同则跳过，内容不同默认不覆盖）。`poteto-mode` 在 `~/.config-v2/opencode/skills/`，**可选/已不再强制 worker 加载**，保留作回滚。Worker 现在按内联 implement/tdd 纪律实现，不依赖外部 tdd skill。这些全局技能由 opencode 发现，`sync-runtime.sh` 不碰，换机器按 [`agent-runbook.md`](./agent-runbook.md) §0.2 确认。
 - spec-butler 的 PROTOTYPE 依赖 Trae CN 的 `stark` / `rapid-prototype-craft` / `frontend-design`（缺了不阻塞，质量下降）；design-butler 使用 `~/.agents/skills/` 里可用的设计技能。桥接方法见 [`docs/design-skills-bridge.md`](./docs/design-skills-bridge.md) 与 runbook §0.1。
-- 本仓库自有共享技能放在 `shared/skills/<name>/SKILL.md`，随 `shared/` 镜像到各 Bot 的 `skills/`（当前为 `bot-runtime-ops`）。
+- 本仓库自有共享技能放在 `shared/skills/<name>/SKILL.md`，随 `shared/` 镜像到每个 Bot 的 `skills/`（当前为 `bot-runtime-ops`、`grilling`、`to-spec`、`to-tickets`）。
 
 同步后，已在运行的 chat 可能仍缓存旧 SOUL；开新 chat 或重启 Bot 后生效。
 
@@ -138,7 +138,7 @@ SOUL 是常驻路由，阶段细则在 `phases/`，共享规则在 `refs/`（含
 - **没有 GitLab CI runner**：合并门禁靠 merge-butler 在 MR head SHA 本地复测；GitLab 没有 Orca automation 事件，触发靠定时扫描 + 必要时 ticket-watch 加速。
 - **precheck 只读本地 checkout**：票状态只在运行扫描的那台机器的 checkout 里改；同一项目同一时间只让一台机器跑扫描（两台机器的本地锁互不可见）。
 - **Orca 没有模型 fallback 链**：free 模型额度耗尽会表现为 `dispatch_failed`；automation 不再使用 free，回退必须显式指定付费模型。runtime-health `--check` 只覆盖 automation；bot 模型不可自动核，需按 §10.5 从 profile 核对。
-- **已知漂移 / 试点**：`design-butler` 会话仍是 free（启用前先换付费模型）；`chief` 会话固定 `-1214`，其两条 automation 为 `runsIn=chat` 不能单独设模型；S3 shadow 与 watcher 守护用 `deepseek-v4.1-flash-eco` 试点，1–2 天后按漏报 / 格式 / 稳定性决定保留或回退。
+- **已知漂移 / 试点**：`design-butler` 已纳入 `scripts/model-config.env` 的 `DESIGN_BOT_MODEL`（默认 `MODEL_DEEPSEEK_FLASH`），启用前在 Orca 里设置/核对它的会话模型；`chief` 会话固定 `-1214`，其两条 automation 为 `runsIn=chat` 不能单独设模型；S3 shadow 与 watcher 守护用 `deepseek-v4.1-flash-eco` 试点，1–2 天后按漏报 / 格式 / 稳定性决定保留或回退。
 - **按需介入靠人**：架构师由 owner 在 SPEC / 原型后决定是否叫；设计管家由人 / spec / review 转交；chief 的 plan 带过期时间，过期或缺失时 dev 回到注册表顺序，`override.md` 永远优先。
 - **认领锁只保同机同项目**：跨机或手工 `orca automations run` 绕过 precheck 时仍可能并发；预抢锁无主，session 首个动作自动记身份，活跃 session 不被强制回收。
 - 历史现状（2026-12-10）与各阶段背景见 [`workflow.md`](./workflow.md) §11–§12与 [`mechanism.md`](./mechanism.md)。

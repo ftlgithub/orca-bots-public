@@ -306,7 +306,7 @@ smoke 票的 `## QA Evidence` 写 `PASS (smoke)` 与 `**范围：** smoke`；合
 | Bot SOUL | `~/.orca/bots/<name>/SOUL.md`（常驻路由） |
 | Bot 阶段细则 | `~/.orca/bots/<name>/phases/*.md`（进入阶段时读；只写项目增量，不复制方法正文） |
 | 架构师 | `~/.orca/bots/architect-butler/`（SOUL + phases + refs；按需，无 automation） |
-| 方法与技能 | `~/.agents/skills/`（`grilling` / `to-spec` / `to-tickets`）、`~/.config-v2/opencode/skills/`（`poteto-mode` 可选/已不再强制）；全局，`sync-runtime.sh` 不同步 |
+| 方法与技能 | `~/.agents/skills/`（`grilling` / `to-spec` / `to-tickets`，仓库 `shared/skills/` 自带，`install-skills.sh` 安装）、`~/.config-v2/opencode/skills/`（`poteto-mode` 可选/已不再强制）；全局，`sync-runtime.sh` 不同步 |
 | Bot 共享参考 | `~/.orca/bots/<name>/refs/*.md`（按需读） |
 | 草稿与手册 | `orca-bot-drafts/`（本仓库） |
 | 定时扫描 | Orca automation（按项目、按角色） |
@@ -344,7 +344,7 @@ dev-butler 发现 01 done、02 解除阻塞 → 开始 02
 - [ ] `glab` 配为 git credential helper（HTTPS push 免交互）
 - [ ] 把 `handoff.md` v2.0 放到项目 `docs/agents/`
 - [ ] 建/启用五条定时扫描 automation（dev/review/qa/merge/spec）
-- [ ] 方法技能可加载：`~/.agents/skills/` 的 `grilling` / `to-spec` / `to-tickets`（必需）；`~/.config-v2/opencode/skills/poteto-mode` 可选/已不再强制（见 [`agent-runbook.md`](./agent-runbook.md) §0.2）
+- [ ] 方法技能可加载：`./scripts/install-skills.sh --check` 通过（`~/.agents/skills/` 的 `grilling` / `to-spec` / `to-tickets`，必需）；`~/.config-v2/opencode/skills/poteto-mode` 可选/已不再强制（见 [`agent-runbook.md`](./agent-runbook.md) §0.2）
 - [ ] 端到端冒烟：写票 → claim → 开 MR → in-review → review-approved → ready-to-merge → merge-butler merge → done
 
 ---

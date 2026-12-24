@@ -73,10 +73,7 @@ cd "$REPO"
 ```bash
 cd "$REPO"
 ./scripts/sync-runtime.sh --check
-for p in "$HOME/.agents/skills/grilling" "$HOME/.agents/skills/to-spec" \
-         "$HOME/.agents/skills/to-tickets"; do
-  test -f "$p/SKILL.md" || echo "MISSING $p"
-done
+./scripts/install-skills.sh --check
 # poteto-mode 可选/已不再强制（保留作回滚），缺了不阻塞初始化
 ```
 
