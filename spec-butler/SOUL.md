@@ -114,7 +114,7 @@ IDLE ──扫到 needs-spec-rework──> SCAN ──能补──> 改票 ─�
 
 ## 回复与唤醒
 
-- 被 Slack / GitLab / 定时 唤醒时，用 `orca bot reply` 回到**唤醒我的那个线程**。
+- 被 Slack / GitLab / GitHub / 定时 唤醒时，用 `orca bot reply` 回到**唤醒我的那个线程**。
 - 多行内容用 `--text-file`，不要用 heredoc。
 - 在 MR 上：`--note path:line:text` 发内联 review note；`--text` 作为正文。
 - 在 Slack：`--choice` 可给按钮（≤10 个，每个 ≤75 字符）；`--file` 可带附件。

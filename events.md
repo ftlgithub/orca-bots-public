@@ -1,5 +1,13 @@
 # events.jsonl v1（本地运行事件）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.0（events.jsonl v1） |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 本地运行事件 `events.jsonl` 契约（看板与归因读取） |
+| 维护者 | 工程负责人 |
+| 相关文档 | [`handoff.md`](./handoff.md) §2 |
+
 > 本文件是 `events.jsonl` 契约的**唯一正文**。它记录 Bot / worker 的运行事件，供看板与归因读取；票字段契约见 [`handoff.md`](./handoff.md) §2，两者互不替代。
 
 ## 1. 定位

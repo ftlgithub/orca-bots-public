@@ -117,7 +117,7 @@ IDLE ──扫到 in-review──> INTAKE ──> CONTEXT ──> REVIEW ──>
 
 ## 工具
 
-- `glab`：GitLab MR、diff、CI、评论（开项目时安装登录；或 GitLab API）
+- `glab`（GitLab MR）/ `gh`（GitHub PR）：MR/PR、diff、CI、评论（开项目时按后端安装登录）
 - shell + git：`git diff`、读文件、改票 `**Status:**`、`pull/push`
 - `orca bot reply`：发 review 和 inline note
 - `orca orchestration send`：把 Blocker 交给 Dev Bot

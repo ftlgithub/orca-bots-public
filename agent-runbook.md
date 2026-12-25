@@ -1,4 +1,12 @@
-# Agent 操作手册：五 Bot 运行时配置 + 按需架构师
+# Agent 操作手册：8 Bot 运行时配置（流水线 + 旁路）
+
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 给配置 agent 的运行时同步、项目登记、automation 创建与自检操作 |
+| 维护者 | 工程负责人 |
+| 相关文档 | [`workflow.md`](./workflow.md)、[`multi-project-setup.md`](./multi-project-setup.md)、[`handoff.md`](./handoff.md) |
 
 > 给执行配置的 agent 看。人类版见 [`README.md`](./README.md)、[`multi-project-setup.md`](./multi-project-setup.md)，流程本身见 [`workflow.md`](./workflow.md)。
 > 目标：把仓库里的 SOUL / handoff / `ticket.sh` 同步到运行时与项目，登记项目，建每项目 automation，并验证。
@@ -9,7 +17,7 @@
 # 仓库根目录（= 你 clone 本仓库的位置；在仓库里执行就会自动取到）
 REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
-# 五个常驻 Bot 是否存在（architect-butler 可选）
+# 五个常驻流水线 Bot + 三个旁路 Bot 是否存在（architect / design 按需，chief 跑全局 automation）
 orca bot list
 
 # 当前 automations
@@ -23,15 +31,16 @@ cat "$HOME/.orca/bot-projects.md"
 
 | 情况 | 动作 |
 |---|---|
-| 五个常驻 Bot 都存在 | 继续 |
-| 缺常驻 Bot | **停下**，让 owner 在 Orca UI 创建；`orca bot create --offer` 只能在 Bot chat 里用 |
-| 没有 `architect-butler` | 正常：按需角色，需要时按 [`bot-creation-checklist.md`](./bot-creation-checklist.md) §3.6 建；不建不影响流水线 |
+| 五个常驻流水线 Bot 都存在 | 继续 |
+| 缺常驻流水线 Bot | **停下**，让 owner 在 Orca UI 创建；`orca bot create --offer` 只能在 Bot chat 里用 |
+| 没有 `architect-butler` / `design-butler` | 正常：按需旁路角色，需要时按 [`bot-creation-checklist.md`](./bot-creation-checklist.md) §3.6 建；不建不影响流水线 |
+| 没有 `chief-butler` | 全局 4 条 automation（每日计划/摘要、停滞观察、停滞告警、watcher 守护）依赖它；按 checklist 建好后再跑 `init-global.sh` |
 | 没有 `~/.orca/bot-projects.md` | 按 [`multi-project-setup.md`](./multi-project-setup.md) 新建 |
-| 本机没有 `glab` | 只有要跑 GitLab MR 流程时才需要；先问 owner 是否安装登录 |
+| 本机没有 `glab` / `gh` | 按项目托管后端至少装一个：GitLab 用 `glab auth login`，GitHub 用 `gh auth login`（merge-once 在 gh 未登录时也可从 git credential 取 token）；先问 owner 是否安装登录 |
 | 本机没有 `orca` | 先装 Orca 桌面端并登录，否则后面全部做不了 |
 | 项目还没 clone | 先 `git clone` 到本机任意目录，路径记下来；`.scratch/` 随仓库带下来 |
 
-新机器还需要：`node` / `npm`（跑项目测试）、GitLab 凭据（`glab auth login`）、能访问两个仓库，以及 §0.2 的方法技能（不在本仓库，`git clone` 带不过来）。
+新机器还需要：`node` / `npm`（跑项目测试）、按后端准备 GitLab 凭据（`glab auth login`）或 GitHub 凭据（`gh auth login` / git credential）、能访问项目仓库，以及 §0.2 的方法技能（不在本仓库，`git clone` 带不过来）。
 
 ### 0.1 设计技能（spec-butler 的 PROTOTYPE 阶段用）
 
@@ -144,13 +153,13 @@ Dev / Merge 的 SOUL 会调用 `scripts/ticket.sh ... --local .scratch/<slug>/is
 
 1. **契约就是相对路径。** SOUL / `handoff.md` 里的命令写的是 `scripts/ticket.sh ...`，Bot 的 cwd 是项目根；只有放在 `$PROJECT/scripts/` 才解析得到。
 2. **worktree 要自洽。** Dev 在 worktree 里干活，worktree 会带上项目的 `scripts/`；放项目内，任意 worktree 都能直接跑。
-3. **不绑死本机目录。** 写死 `/Users/.../pstack-opencode/scripts/ticket.sh` 只在这台机器、这个路径成立；换机器、挪目录、给别人用都会断。SOUL 里的 fallback 只是兜底。
+3. **不绑死本机目录。** 写死 `/Users/.../pstack/scripts/ticket.sh` 只在这台机器、这个路径成立；换机器、挪目录、给别人用都会断。SOUL 里的 fallback 只是兜底。
 4. **必须 `chmod +x`。** 脚本头是 `#!/usr/bin/env bash`，调用方式是直接执行；没有可执行位会 `permission denied`。git 会记录 `100755`，clone 到别的机器也保持可执行。
 5. **复制是安全的。** 它是纯 bash，`--local` 后端只读写本地 markdown，不依赖 `gh` / `jq` / 网络；只做 `next / show / claim / status / comment / release / close` 和改 `**Status:**` 行，不实现代码，也不和 `poteto-mode` 冲突。
 
 > 代价：这是 vendored 副本，pstack 更新后不会自动同步。需要时手动再 `cp` 一次；`register-project.sh add` 只在缺失时安装，不覆盖已有副本（但会同步 `predicates.sh` 到最新源）。
 
-**共享 predicate 单一源（2026-12-20，item 86）**：状态转移表 `allowed_from`、端口→目标表 `port_target`、硬编码 scan/write 表与 `dev_wip`/并发上限语义都在 `scripts/predicates.sh` 一处。`ticket.sh` 必须与同目录 `predicates.sh` 成对分发（缺则报错）；`scan-claim-json.py` / `scan-claim.sh` / `dev-precheck.sh` / `dev-butler/scripts/plan-gate.sh` 同样引用它；`~/.orca/bin/` 由 `sync-runtime.sh` 的 `RUNTIME_TOOLS` 安装。四份项目仓副本（orca-bots / acme-plugin / acme-api / acme-lib 的 `scripts/ticket.sh` + `scripts/predicates.sh`）由 `test-acceptance.sh` §5 校验 `sha256` 一致，缺一失败；改 predicates 后要四仓同步：`cp` 两个文件到各项目 `scripts/` 并提交推送。
+**共享 predicate 单一源（2026-12-20，item 86）**：状态转移表 `allowed_from`、端口→目标表 `port_target`、硬编码 scan/write 表与 `dev_wip`/并发上限语义都在 `scripts/predicates.sh` 一处。`ticket.sh` 必须与同目录 `predicates.sh` 成对分发（缺则报错）；`scan-claim-json.py` / `scan-claim.sh` / `dev-precheck.sh` / `dev-butler/scripts/plan-gate.sh` 同样引用它；`~/.orca/bin/` 由 `sync-runtime.sh` 的 `RUNTIME_TOOLS` 安装。如果本机同时有四个项目仓副本（orca-bots / acme-plugin / acme-api / acme-lib 的 `scripts/ticket.sh` + `scripts/predicates.sh`），`test-acceptance.sh` §5 会校验 `sha256` 一致，缺一失败；公开克隆没有这些可选目录时该节自动跳过。改 predicates 后要四仓同步：`cp` 两个文件到各项目 `scripts/` 并提交推送。
 
 **新项目**：`register-project.sh add` 会自动安装 `predicates.sh` 与 `ticket.sh` 并 `chmod +x`，不用手动跑下面的命令。**已登记但缺脚本的项目**：用下面的命令补装。
 
@@ -231,7 +240,7 @@ grep '^default_branch=' ~/.orca/ticket-watch/<slug>.conf
 
 ## 4. 登记项目
 
-> **一键初始化（推荐）**：`./scripts/init-project.sh <slug> <项目绝对路径> [默认分支]` 串起 §3–§5（handoff、`.scratch`、登记、五条 automation）与 ticket-watch 配置/常驻。先 `--dry-run` 看计划；可用 `--model` / `--spec-model`、`--watcher launchd|zshrc|none`、`--no-start`、`--nightly`。已存在的同名 automation 会跳过、不覆盖。下面的分步命令仍用于排查或单步重做。
+> **一键初始化（推荐）**：`./scripts/init-project.sh <slug> <项目绝对路径> [默认分支]` 串起 §3–§5（handoff、`.scratch`、登记、五条流水线 automation）与 ticket-watch 配置/常驻。先 `--dry-run` 看计划；可用 `--model` / `--spec-model`、`--watcher launchd|zshrc|none`、`--no-start`、`--nightly`。已存在的同名 automation 会跳过、不覆盖。下面的分步命令仍用于排查或单步重做。
 
 用脚本登记，不要手抄路径：
 
@@ -292,7 +301,7 @@ SC="$HOME/.orca/bin/scan-claim.sh"   # sync-runtime.sh 装好的
 source ./scripts/model-config.env   # 模型单一源（item 90）：各角色期望模型见 §5.14
 ```
 
-> **引擎与模型**：五条都显式带 `--agent opencode2` 和 `--model "<角色模型>"`，角色模型全部来自 `scripts/model-config.env`（部署 `~/.orca/bin/model-config.env`）：dev=`$FRONTIER_SCAN_MODEL`、review=`$REVIEW_SCAN_MODEL`、qa=`$QA_SCAN_MODEL`、merge=`$MERGE_SCAN_MODEL`、spec=`$SPEC_SCAN_MODEL`、nightly=`$NIGHTLY_SCAN_MODEL`。**新机器上一定显式写模型**——Bot 默认值是各机器自己的配置，不同步；Orca **没有模型 fallback 链**，模型不可用时只会 `dispatch_failed`。改模型只改单一源并同步部署（§5.14）；改 live automation 用 `orca automations edit <id> --model <id>`。
+> **引擎与模型**：五条流水线 automation 都显式带 `--agent opencode2` 和 `--model "<角色模型>"`，角色模型全部来自 `scripts/model-config.env`（部署 `~/.orca/bin/model-config.env`）：dev=`$FRONTIER_SCAN_MODEL`、review=`$REVIEW_SCAN_MODEL`、qa=`$QA_SCAN_MODEL`、merge=`$MERGE_SCAN_MODEL`、spec=`$SPEC_SCAN_MODEL`、nightly=`$NIGHTLY_SCAN_MODEL`。本机 `qa-butler` / `merge-butler` 的 Bot 默认引擎是 `opencode`（v1），其余 Bot 是 `opencode2`；automation 创建时统一显式 `--agent opencode2`，不依赖 Bot 默认。**新机器上一定显式写模型**——Bot 默认值是各机器自己的配置，不同步；Orca **没有模型 fallback 链**，模型不可用时只会 `dispatch_failed`。改模型只改单一源并同步部署（§5.14）；改 live automation 用 `orca automations edit <id> --model <id>`。
 
 ### 5.1 Dev
 
@@ -309,7 +318,7 @@ orca automations create --bot dev-butler --agent opencode2 --model "$FRONTIER_SC
 
 > **precheck 只读本地 `.scratch`，不执行 `git pull` / `git fetch`。** 票状态由 Bot 先在本地改、commit、再 push，本地就是源头，读本地不会落后。
 >
-> 这个做法的前提是一个不变量：**票状态只在本 checkout 里改。** 不要在 GitLab 网页或另一台机器上直接改 `**Status:**`，否则本地会落后，precheck 会漏票。如果将来出现跨机器写入，把 precheck 换成 `git fetch origin main` + `git grep ... origin/main`（读引用，不碰工作树）。
+> 这个做法的前提是一个不变量：**票状态只在本 checkout 里改。** 不要在 GitLab / GitHub 网页或另一台机器上直接改 `**Status:**`，否则本地会落后，precheck 会漏票。如果将来出现跨机器写入，把 precheck 换成 `git fetch origin main` + `git grep ... origin/main`（读引用，不碰工作树）。
 >
 > **precheck 走认领锁（见 §5.8），不是裸 grep。** 裸 grep 只回答「有没有这个状态的票」，而票在整个处理期间都停在这个状态——只要一轮工作超过扫描间隔，下一班就会再派一个 session，两个 session 干同一张票。认领锁让 precheck 在放行前原子地抢一把「每项目每 Bot」的锁，抢不到就跳过本轮。
 >
@@ -350,7 +359,7 @@ orca automations create --bot merge-butler --agent opencode2 --model "$MERGE_SCA
 按 SOUL 的 GATE → TEST → MERGE → CLOSE 流程：只处理 ready-to-merge 的票，本 session 最多 2 张；每张处理完立即 release，再 claim 下一张；门禁或复测不过就退回，无票就停。"
 ```
 
-> 这条是**全自动合并**：Merge Bot 只认 `ready-to-merge`，先过门禁，再在 MR head SHA 的干净 worktree 里重跑测试，然后 `glab mr merge <iid> --remove-source-branch --auto-merge=false --yes`，最后把票置 `done` 并清理。人随时可以把票改成 `hold` 叫停。
+> 这条是**全自动合并**：Merge Bot 只认 `ready-to-merge`，先过门禁，再在 MR/PR head SHA 的干净 worktree 里重跑测试，然后由 `merge-once.sh` 按 origin URL 自动分派：GitLab 走 `glab mr merge <iid> --remove-source-branch --auto-merge=false --yes`，GitHub 走 `gh pr merge <iid> -R <owner>/<repo> --merge`（按仓库允许方式换 `--squash` / `--rebase`，不传 `--delete-branch`），最后把票置 `done` 并清理。人随时可以把票改成 `hold` 叫停。merge 节点是 `mode: manual` 时 `merge-once.sh` 拒绝自动合并（除非显式 `--force`），人合并后跑 `ticket.sh close`。
 
 ### 5.5 Spec（退回票分诊）
 
@@ -390,25 +399,25 @@ for n in ['Frontier 扫描 · <slug>','待评审扫描 · <slug>','待验收扫�
 
 ### 5.7 CI 与门禁
 
-建 automation 前先确认 GitLab 有没有 runner：
+建 automation 前先确认托管平台有没有可用 CI。GitLab 看 shared runner：
 
 ```bash
 glab api "projects/<url-encoded-path>" | python3 -c "import sys,json;print(json.load(sys.stdin).get('shared_runners_enabled'))"
 glab api "projects/<url-encoded-path>/runners"
 ```
 
-没有 runner 就不要加 `.gitlab-ci.yml`——pipeline 会一直 pending，反而挡路。此时门禁是：
+GitHub 看 Actions / 分支保护里的必需检查是否启用（`gh api repos/<owner>/<repo>/actions/permissions` 或仓库 Settings → Actions）。没有可用 runner / workflow 就不要加 `.gitlab-ci.yml` 或 GitHub workflow——pipeline/check 会一直 pending，反而挡路。此时门禁是：
 
 - worker 自己跑项目测试命令；
 - Review 在干净 worktree 里重跑；
 - QA 在干净 clone 里按验收矩阵重跑；
 - Merge 在 MR head SHA 的干净 worktree 里再跑一次，红就不合并。
 
-有 runner 后再加最小 CI（Node 项目：`image: node:22` + `npm test`），并把 `only_allow_merge_if_pipeline_succeeds` 打开。
+有 runner / CI 后再加最小配置（GitLab：Node 项目 `image: node:22` + `npm test`，并打开 `only_allow_merge_if_pipeline_succeeds`；GitHub：最小 workflow 跑 `npm test`，并在分支保护里要求该 check 通过）。
 
 ### 5.8 扫描认领锁（`scripts/scan-claim.sh` → `~/.orca/bin/scan-claim.sh`）
 
-五条扫描的 precheck 都走它（Dev 通过 `dev-precheck.sh` 间接调用），避免同一张票被并行的 session 重复处理。仓库里是源，`sync-runtime.sh` 把它装到 `~/.orca/bin/`；precheck 和 SOUL 都引 `$HOME/.orca/bin/scan-claim.sh`，这样换机器不用改命令。
+每项目五条流水线扫描的 precheck 都走它（Dev 通过 `dev-precheck.sh` 间接调用），避免同一张票被并行的 session 重复处理。仓库里是源，`sync-runtime.sh` 把它装到 `~/.orca/bin/`；precheck 和 SOUL 都引 `$HOME/.orca/bin/scan-claim.sh`，这样换机器不用改命令。
 
 ```bash
 # precheck 里（automation 已配好，这里只是复核）
@@ -455,14 +464,15 @@ glab api "projects/<url-encoded-path>/runners"
   - **裸 release 安全护栏（item 92）**：不带 `--round` 的 release 只允许 owner 本人释放有主锁，或无 session 的调用者释放无主预抢/旧锁（watcher 失败回收用）；非 owner / 无 session 调用者不放有主锁，带 session 的调用者不放无主锁（防止上一轮 session 误删下一轮的预抢锁）。正常收口一律带 `--round`。
   - TTL 仍是 crash 后的兜底窗口，维持 720s（不是调大）——持有者活着的情况已经由 session 查活保护，不需要用长 TTL 来兜。
 
-### 5.9 事件驱动（可选）：`scripts/ticket-watch.sh`
+### 5.9 事件驱动加速（默认常驻）：`scripts/ticket-watch.sh`
 
-定时扫描是兜底；如果想让「评审完 → 立刻叫 QA」从分钟级压到秒级，可以加一个本地监听器。五个常驻 Bot 共用一个 checkout，票状态就在这台机器上被改，所以**文件变更就是事件**，不需要 GitLab webhook。
+定时扫描是兜底；想让「评审完 → 立刻叫 QA」从分钟级压到秒级，由本地监听器负责。`init-project.sh` 默认配置并拉起它（`--watcher auto`：项目在 `~/Documents`、`~/Desktop`、`~/Downloads` 下走 zshrc 网关，否则走 launchd；`--no-watcher` / `--watcher none` 可关闭）。五个常驻流水线 Bot 共用一个 checkout，票状态就在这台机器上被改，所以**文件变更就是事件**，不需要 GitLab / GitHub webhook。
 
 ```bash
-# 1. 写配置（每项目一份）
+# 1. 写配置（每项目一份；init-project.sh 会自动生成）
 cat > ~/.orca/ticket-watch/acme-api.conf <<'EOF'
 project=/Users/me/work/acme-api
+default_branch=main
 dev=<dev automation uuid>
 review=<review automation uuid>
 qa=<qa automation uuid>
@@ -491,7 +501,7 @@ EOF
 **自检（不碰真实 Orca、不碰真实项目）：**
 
 ```bash
-./scripts/tests/test-ticket-watch.sh        # 79 个断言：路由、去重、抢锁、失败释放、env 清洗、pending-gate ALERT、常驻循环
+./scripts/tests/test-ticket-watch.sh        # 88 个断言：路由、去重、抢锁、失败释放、env 清洗、pending-gate ALERT、常驻循环
 ```
 
 它用夹具项目 + 桩 `orca` / `scan-claim.sh`，只验证监听器自己的逻辑，不触发任何真 automation；测试进程的 `HOME` / `TICKET_WATCH_STATE` 都指向临时目录，并在结束断言生产 `~/.orca` 关键 state 的 sha256 前后一致（item 92）。
@@ -504,7 +514,7 @@ launchd 常驻（`~/Library/LaunchAgents/local.orca.ticket-watch.<slug>.plist`�
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>local.orca.ticket-watch</string>
+  <key>Label</key><string>local.orca.ticket-watch.acme-api</string>
   <key>ProgramArguments</key><array>
     <string>/Users/me/.orca/bin/ticket-watch.sh</string>
     <string>--config</string><string>/Users/me/.orca/ticket-watch/acme-api.conf</string>
@@ -514,21 +524,21 @@ launchd 常驻（`~/Library/LaunchAgents/local.orca.ticket-watch.<slug>.plist`�
   <key>EnvironmentVariables</key><dict>
     <key>PATH</key><string>/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
-  <key>StandardOutPath</key><string>/Users/me/.orca/ticket-watch/launchd.log</string>
-  <key>StandardErrorPath</key><string>/Users/me/.orca/ticket-watch/launchd.log</string>
+  <key>StandardOutPath</key><string>/Users/me/.orca/ticket-watch/launchd.acme-api.log</string>
+  <key>StandardErrorPath</key><string>/Users/me/.orca/ticket-watch/launchd.acme-api.log</string>
 </dict></plist>
 ```
 
 ```bash
-launchctl load  ~/Library/LaunchAgents/local.orca.ticket-watch.plist
-launchctl unload ~/Library/LaunchAgents/local.orca.ticket-watch.plist   # 停
+launchctl load  ~/Library/LaunchAgents/local.orca.ticket-watch.acme-api.plist
+launchctl unload ~/Library/LaunchAgents/local.orca.ticket-watch.acme-api.plist   # 停
 ```
 
 macOS 11+ 也可以用 bootstrap / bootout（本机就是这么装的）：
 
 ```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.orca.ticket-watch.plist
-launchctl bootout   gui/$(id -u)/local.orca.ticket-watch
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.orca.ticket-watch.acme-api.plist
+launchctl bootout   gui/$(id -u)/local.orca.ticket-watch.acme-api
 ```
 
 验证常驻真的生效：
@@ -552,12 +562,12 @@ stall-watch.sh --(STALL_NOTIFY_CMD, 每新 key 一次)--> stall-notify.sh --(限
 - **`stall-notify.sh`**：无模型脚本，读 `~/.orca/ticket-watch/stall.conf`：
   ```ini
   # ~/.orca/ticket-watch/stall.conf
-  automation=f62c0bb1-df10-464b-a499-3fc87ce995a9   # 停滞告警 · chief
+  automation=<停滞告警 automation uuid>              # 停滞告警 · chief
   min_interval=60                                   # 窗口内多次 STALL 只触发一次
   ```
   窗口内跳过记 `NOTIFY throttled ...`；调 `orca automations run <id> --json` 成功写 `stall-notify.last` 并记 `NOTIFY triggered ...`；失败记 `NOTIFY fail rc=<rc> automation=<id> ...` 并 `exit 1`；缺 automation 记 `NOTIFY fail rc=2 automation=missing`。环境变量 `STALL_CONF` / `STALL_ALERT_AUTOMATION` / `STALL_NOTIFY_MIN_INTERVAL` / `STALL_STATE_DIR` / `STALL_LOG` / `ORCA_CLI` 可覆盖。
 - **`停滞告警 · chief` automation**（id 见 `stall.conf`）：bot `chief-butler`，runs-in/results-to chief 与 owner 的 Home Chat，prompt 只读（`tail stall.log` + `cat stall-alerts.tsv`，有未恢复 STALL 用中文 1–3 行报票号/卡点/持续时长/证据，全部恢复只回「已恢复」；不改票、不抢锁、不开 item、不发消息）。低影响 trigger `0 4 * * *`（Asia/Shanghai）仅作占位，实际由 `stall-notify.sh` 的 `orca automations run` 触发。
-- **常驻启动**（只重启 stall-watch，不必动 3 个 ticket-watch）：
+- **常驻启动**（只重启 stall-watch，不必动各项目的 ticket-watch；全局 `watcher 守护 · ticket-watch/stall-watch 自动补起` automation 每 3 分钟会补起缺失的 watcher）：
   ```bash
   STALL_NOTIFY_CMD="$HOME/.orca/bin/stall-notify.sh" nohup "$HOME/.orca/bin/stall-watch.sh" >/dev/null 2>&1 &
   ps eww -p <pid> | grep STALL_NOTIFY_CMD    # 确认环境变量在进程里
@@ -645,10 +655,11 @@ bash "$HOME/.orca/bots/dev-butler/scripts/report-check.sh" <回报 body 文件�
 ### 5.14 模型配置单一源（`scripts/model-config.env`，item 90）
 
 模型只在一处定义：`scripts/model-config.env`（`sync-runtime.sh` 的 `RUNTIME_TOOLS` 部署到 `~/.orca/bin/model-config.env`）：
-- 基础模型：`MODEL_DEEPSEEK_FLASH` / `MODEL_HY4_FLASH` / `MODEL_SPEC_FLASH` / `MODEL_ARCHITECT`；
+- 基础模型：`MODEL_DEEPSEEK_FLASH` / `MODEL_HY4_FLASH` / `MODEL_SPEC_FLASH` / `MODEL_ARCHITECT` / `MODEL_DESIGN`；
 - worker 默认：`WORKER_MODEL`（`dev-butler/scripts/dispatch-once.sh` 默认读它，`--model` 仅显式一次性覆盖；`dev-butler/phases/dispatch.md` 指向本文件）；
-- 各 Bot 期望：`DEV_BOT_MODEL` / `QA_BOT_MODEL` / `REVIEW_BOT_MODEL` / `MERGE_BOT_MODEL` / `SPEC_BOT_MODEL` / `ARCHITECT_BOT_MODEL`+`ARCHITECT_BOT_EFFORT`（`high`）/ `CHIEF_BOT_MODEL`（空=不限制）；
-- 各 automation 角色：`FRONTIER_SCAN_MODEL` / `REVIEW_SCAN_MODEL` / `QA_SCAN_MODEL` / `MERGE_SCAN_MODEL` / `SPEC_SCAN_MODEL` / `NIGHTLY_SCAN_MODEL`（`init-project.sh` 默认值读这些；`--model`/`INIT_MODEL` 或 `--spec-model`/`INIT_SPEC_MODEL` 可显式覆盖）。
+- 各 Bot 期望：`DEV_BOT_MODEL` / `QA_BOT_MODEL` / `REVIEW_BOT_MODEL` / `MERGE_BOT_MODEL` / `SPEC_BOT_MODEL` / `ARCHITECT_BOT_MODEL`+`ARCHITECT_BOT_EFFORT`（`high`）/ `DESIGN_BOT_MODEL` / `CHIEF_BOT_MODEL`（空=不限制）；
+- 各项目 automation 角色：`FRONTIER_SCAN_MODEL` / `REVIEW_SCAN_MODEL` / `QA_SCAN_MODEL` / `MERGE_SCAN_MODEL` / `SPEC_SCAN_MODEL` / `NIGHTLY_SCAN_MODEL`（`init-project.sh` 默认值读这些；`--model`/`INIT_MODEL` 或 `--spec-model`/`INIT_SPEC_MODEL` 可显式覆盖）；
+- 全局 automation 角色：`CHIEF_PLAN_MODEL` / `WATCHER_GUARD_MODEL` / `SHADOW_MODEL`（`init-global.sh` 默认值读这些；`--shadow <slug>` 时用 `SHADOW_MODEL`）。
 
 > 全量落点清单（Bot / automation / worker / 全局默认）与现行矩阵见 [`bot-model-plan.md`](./bot-model-plan.md) §10；每次改模型后同步更新该文档 §10 与 §9。
 
@@ -663,7 +674,7 @@ bash "$HOME/.orca/bots/dev-butler/scripts/report-check.sh" <回报 body 文件�
    orca automations edit <merge-id>    --model "$MERGE_SCAN_MODEL"
    orca automations edit <spec-id>     --model "$SPEC_SCAN_MODEL"
    ```
-   Bot launch 模型用 `orca bot set --bot <bot> --model <id>`（architect 另加 `--effort high`）；当前 bot list 不回显 model/effort。
+   Bot launch 模型用 `orca bot set --bot <bot> --model <id>`（architect 另加 `--effort high`；chief 留空不限制）；本机 `qa-butler` / `merge-butler` 的 Bot 默认引擎是 `opencode`（v1），其余为 `opencode2`；当前 bot list 不回显 model/effort。
 3. 只读核对：`runtime-health.sh --check`（部署副本 `~/.orca/bin/runtime-health.sh --check`）：
    - 读取 live `orca automations list --json`（比对 `bot.agentSetup.launch.model` 与角色期望）与 `orca bot list --json`（探测可读字段；不回显 model/effort 时逐条 `UNVERIFIABLE bot=…` 明列，不假装通过）；
    - 输出 `OK automation=… model=…` / `DRIFT automation=… expected=… actual=…` / `UNVERIFIABLE …`；
@@ -697,7 +708,7 @@ for c in json.load(sys.stdin)['result']['chats']:
 
 需要时对 dev / review / qa / merge 重复，换 `--to bot:<name>` 即可。
 
-`architect-butler` 不同：它没有 automation，冒烟只问「角色名 + 当前阶段」，不触发流程；不要给它建定时扫描。
+`architect-butler` / `design-butler` 不同：它们没有 automation，冒烟只问「角色名 + 当前阶段」，不触发流程；不要给它们建定时扫描。`chief-butler` 的冒烟要确认它能读到 `~/.orca/bot-projects.md` 和全局 4 条 automation（每日计划/摘要、停滞观察、停滞告警、watcher 守护）。
 
 ### 6.1 merge-butler 门禁冒烟（必做）
 
@@ -715,14 +726,16 @@ orca orchestration send --to bot:merge-butler --chat new --type question \
 ## 7. 多项目隔离检查
 
 - [ ] 每个项目在注册表里只有一行
-- [ ] 每个项目有独立的 dev / review / qa / merge automation，名称带 slug
+- [ ] 每个项目有独立的 5 条流水线 automation（dev / review / qa / merge / spec），名称带 slug
+- [ ] 全局 4 条 chief automation 存在且 enabled（`init-global.sh` 创建）
+- [ ] 每个登记项目的 ticket-watch 常驻在跑（zshrc 网关或 launchd）
 - [ ] 没有两条 automation 共用同一个 precheck 路径
 - [ ] 每条 prompt 首行都是 `project: <slug>`
 - [ ] 同一张票同一时间只有一个 owner 改 `Status`（一票一 owner；不同票可以被不同扫描并发处理）
 - [ ] 每次改票前 `git pull --ff-only`，改完立即 commit + push，减少并发冲突
 - [ ] 每个项目有可执行的 `scripts/ticket.sh`（或 SOUL 里记录了 pstack fallback 绝对路径）
-- [ ] 五条 automation 的 precheck 都走 `$HOME/.orca/bin/scan-claim.sh`（不是裸 grep）
-- [ ] 五条 automation 都带 `--agent opencode2`，模型与 Bot 默认一致
+- [ ] 每项目 5 条流水线 automation 的 precheck 都走 `$HOME/.orca/bin/scan-claim.sh`（不是裸 grep）
+- [ ] 每项目 5 条流水线 automation 都带 `--agent opencode2`，模型与 `model-config.env` 角色默认一致
 - [ ] Bot MEMORY 里没有某个项目的临时票状态
 
 ## 8. 失败模式
@@ -736,11 +749,11 @@ orca orchestration send --to bot:merge-butler --chat new --type question \
 | 同一张票被两个 session 同时处理 | precheck 是裸 grep，或手工 `orca automations run` 绕过了 precheck | 改回 `scan-claim.sh`；手工触发前后自己确认没有活跃 session |
 | Bot 说找不到项目 | 消息缺 `project:` 或注册表没登记 | 补 `project:` / 登记后重试 |
 | 两个项目互相串 | 同一 chat 混了项目，或 MEMORY 存了状态 | 开新 chat；清掉 MEMORY 里的项目状态 |
-| GitLab MR 读不了 | 本机没 `glab` 或没登录 | 问 owner 是否安装登录；不要自己装 |
+| MR / PR 读不了 | 本机没 `glab` / `gh` 或没登录 | 按后端问 owner：GitLab 用 `glab auth login`，GitHub 用 `gh auth login` 或确认 git credential；不要自己装 |
 | automation 连续 `dispatch_failed` | 模型不可用、额度用完或地域限制；Orca 无 fallback | 看 `~/.local/share/opencode/log/opencode.log` 的 `Failed to drain Session`；用 `--model` 重建 automation，或等 provider 恢复 |
 | Bot 报 `scripts/ticket.sh: not found` | 项目没装 `ticket.sh` | 按 3.1 复制到 `$PROJECT/scripts/` 并提交，或确认 SOUL 里的 pstack fallback 路径 |
 | `register-project.sh check` 全局退出 1 | 有项目缺 `.scratch`/handoff（登记时用了 `--allow-incomplete`） | 用 `check <slug>` 只校验当前项目；缺件项目补齐后再跑全局 |
-| MR 一直没有 pipeline | 仓库没开 shared runner | 不要加 `.gitlab-ci.yml`；门禁用本地测试（见 5.6） |
+| MR / PR 一直没有 pipeline / check | 仓库没开 shared runner 或 Actions / 必需检查 | 不要加 `.gitlab-ci.yml` 或 GitHub workflow；门禁用本地测试（见 5.7） |
 | `ready-to-merge` 一直不动 | 门禁不过、测试红、MR 冲突 | 看 MR note 和票状态；必要时改成 `hold` |
 | merge 成功但票没 done | Bot 崩在收口 | 让 merge-butler 下一轮只补 CLOSE（幂等） |
 | 合到了非默认分支 | target 没校验 | 停；只允许注册表里的 `default_branch` |
@@ -781,25 +794,25 @@ kill 后几秒内状态变 `done`。对话正文存在 opencode 自己的存储�
 |---|---|---|
 | SOUL / phases / refs / scripts / 文档 | 本仓库 | ✅ git 同步 |
 | 方法技能（`grilling` / `to-spec` / `to-tickets`；`poteto-mode` 可选/已不再强制） | `~/.agents/skills/`（仓库 `shared/skills/` 自带）、`~/.config-v2/opencode/skills/` | `install-skills.sh` 安装，见 §0.2 |
-| 5 条 automation（UUID、cron、precheck） | Orca 本机数据库 | ❌ UUID 每台不同，必须重建 |
+| 每项目 5 条流水线 automation + 全局 4 条 chief automation（UUID、cron、precheck） | Orca 本机数据库 | ❌ UUID 每台不同，必须重建 |
 | `~/.orca/ticket-watch/<slug>.conf` | 本机 | ❌ 里面写着 UUID |
 | 监听器状态快照 `status.tsv` | 本机 | ❌ 新机器首次只 seed，不补触发 |
 | launchd plist | `~/Library/LaunchAgents/` | ❌ 含绝对路径 |
 | `~/.orca/bin/scan-claim.sh` | 本机 | ❌ 由 `sync-runtime.sh` 装 |
 | `~/.orca/bot-projects.md` | 本机 | ❌ |
 | `~/.orca/scan-locks/`（认领锁） | 本机 | ❌ 不跨机器 |
-| glab 登录、Orca app、模型配置 | 本机 | ❌ |
+| glab / gh 登录、Orca app、模型配置 | 本机 | ❌ |
 
 ### 9.2 新机器接入顺序
 
-1. 装 Orca，按 [`bot-creation-checklist.md`](./bot-creation-checklist.md) 建五个常驻 Bot（`architect-butler` 按需）
+1. 装 Orca，按 [`bot-creation-checklist.md`](./bot-creation-checklist.md) 建五个常驻流水线 Bot（`architect-butler` / `design-butler` 按需；`chief-butler` 供全局 automation 使用）
 2. `git clone` 本仓库，跑 `./scripts/sync-runtime.sh`；再按 §0.2 确认 `grilling` / `to-spec` / `to-tickets` 可加载
 3. clone 项目仓库，在 `~/.orca/bot-projects.md` 登记（见 §4）
-4. 装 `glab` 并登录：`glab auth login --hostname <host> --insecure-storage`；确认 `glab mr list` 能跑
-5. 按 §5 建 5 条 automation（Dev / Review / QA / Merge / Spec）——**UUID 是新生成的，不要抄旧机器**
-6. `orca automations list` 核对 5 条都 enabled，precheck 里的项目路径是本机路径
-7. 写 `~/.orca/ticket-watch/<slug>.conf`，UUID 用第 5 步新生成的（模板见 §5.9）
-8. `./scripts/tests/test-ticket-watch.sh`（47 项）→ 装 launchd plist（§5.9，改脚本路径）→ `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.orca.ticket-watch.plist`
+4. 按后端装 `glab` 或 `gh` 并登录：GitLab → `glab auth login --hostname <host> --insecure-storage`；GitHub → `gh auth login`（或确保 git credential 可用）；确认 `glab mr list` / `gh pr list` 能跑
+5. 按 §5 建 5 条流水线 automation（Dev / Review / QA / Merge / Spec）——**UUID 是新生成的，不要抄旧机器**；再跑 `./scripts/init-global.sh` 建全局 4 条 chief automation（每日计划/摘要、停滞观察、停滞告警、watcher 守护）
+6. `orca automations list` 核对每项目 5 条 + 全局 4 条都 enabled，precheck 里的项目路径是本机路径
+7. 写 `~/.orca/ticket-watch/<slug>.conf`，UUID 用第 5 步新生成的（模板见 §5.9）；或直接用 `./scripts/init-project.sh <slug> <path>` 自动生成
+8. `./scripts/tests/test-ticket-watch.sh`（88 通过）→ 装 launchd plist（§5.9，改脚本路径）→ `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.orca.ticket-watch.<slug>.plist`
 9. 验收：`--once --dry-run` 零输出；`launchctl list | grep ticket-watch` 有 PID
 
 ### 9.3 多机：只允许一台主
@@ -814,19 +827,19 @@ kill 后几秒内状态变 `done`。对话正文存在 opencode 自己的存储�
 
 | 角色 | 装什么 |
 |---|---|
-| **执行机** | Orca + 5 Bot + 5 automation + 监听器 |
+| **执行机** | Orca + 8 Bot + 每项目 5 条流水线 automation + 全局 4 条 chief automation + 监听器 |
 | 只用来改代码的机器 | 只 clone 仓库，不建 Bot |
 | 想从别处遥控 | Orca 远程 pairing（`runtime.environments.v1`），不要再装一套 Bot |
 
-**迁移执行机**：先在新机器按 §9.2 配好并验证，再在旧机器 `launchctl bootout gui/$(id -u)/local.orca.ticket-watch` 停监听器、`orca automations edit <id> --disabled` 关掉 5 条扫描，最后才切。
+**迁移执行机**：先在新机器按 §9.2 配好并验证，再在旧机器 `launchctl bootout gui/$(id -u)/local.orca.ticket-watch.<slug>` 停监听器、`orca automations edit <id> --disabled` 关掉每项目 5 条流水线 automation 与全局 4 条，最后才切。
 
 ### 9.4 换机器后自查
 
 ```bash
 ./scripts/sync-runtime.sh --check             # 必须退出 0（全部文件一致）
-orca automations list                          # 5 条 enabled
+orca automations list                          # 每项目 5 条 + 全局 4 条 enabled
 "$HOME/.orca/bin/scan-claim.sh" status dev <项目绝对路径>   # free
-./scripts/tests/test-ticket-watch.sh                 # 47 通过
+./scripts/tests/test-ticket-watch.sh                 # 88 通过
 ```
 
 ## 10. 汇报格式
@@ -842,6 +855,7 @@ orca automations list                          # 5 条 enabled
 - 项目：<slug> @ <path>
 - 新建 automation：<名称列表>
 - 冒烟：spec ✓ / dev ✓ / review ✓ / qa ✓ / merge ✓
+- 旁路：architect ✓ / chief ✓ / design ✓（按需；未建可标 —）
 - 未完成 / 需要 owner：
 ```
 

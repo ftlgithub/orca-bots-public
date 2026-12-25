@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 2.5 |
-| 生效日期 | 2026-12-12 |
-| 适用范围 | 五个常驻 Bot + 按需架构师在 GitLab 项目上的协作（`.scratch` 本地票） |
+| 版本 | 2.6 |
+| 生效日期 | 2026-12-12（2.6：2026-12-25） |
+| 适用范围 | 五个常驻流水线 Bot + 三个旁路 Bot（architect / chief / design）在 GitLab 或 GitHub 项目上的协作（`.scratch` 本地票） |
 | 维护者 | 工程负责人 |
 | 变更方式 | 走 PR 修改本文件；流程变更或出现新失败模式时更新 |
 
@@ -19,8 +19,8 @@
 
 核心约定两条：
 
-1. **交接契约是 ticket 文件，不是 chat。** 票存在 `项目/.scratch/<feature-slug>/issues/`，并提交进 GitLab，所有 Bot 共享同一份。
-2. **推进靠票的 `Status:`，不靠事件。** 每个 Bot 定时 `git pull` 后扫描自己负责的状态；GitLab MR 只是票里挂的产物，GitLab 不承担触发。
+1. **交接契约是 ticket 文件，不是 chat。** 票存在 `项目/.scratch/<feature-slug>/issues/`，并提交进项目仓库（GitLab / GitHub 均可），所有 Bot 共享同一份。
+2. **推进靠票的 `Status:`，不靠事件。** 每个 Bot 定时扫描自己负责的状态；MR/PR 只是票里挂的产物，不承担触发（precheck 只读本地 `.scratch`，不 `git pull`）。
 
 全链路：
 
@@ -42,6 +42,8 @@ Spec ──写票(ready-for-agent)──> Dev ──开MR(in-review)──> Revi
 | **QA Bot** | 验收矩阵、E2E / 回归、证据、`ready-to-merge` / `changes-requested` | 改产品代码、merge、发布批准 |
 | **Merge Bot** | 合并门禁自检、在 MR head SHA 复测、merge、`done`、清理 worktree/分支 | 改代码、改验收标准、rebase、force push、跳过门禁 |
 | **Architect Bot**（按需） | `docs/adr/`、`GLOSSARY.md`、`.scratch/<slug>/architecture.md`；方案与取舍 | 票内容、`Status:`、业务代码、MR、merge |
+| **Chief Bot**（全局旁路） | 跨项目优先级、`~/.orca/portfolio/plan.md` / `digest.md`、只读停滞观察/告警、watcher 守护 | 票内容、`Status:`、业务代码、MR、merge |
+| **Design Bot**（按需） | UI/UX 方向、设计系统、设计评审意见 | 业务代码、merge、票的 `Status:`（设计结论由 Spec/Dev 落票） |
 | **人** | 范围变更、争议拍板、`hold` 叫停、合并后抽查/回滚 | 具体实现细节 |
 
 **必须遵守：**
@@ -49,7 +51,7 @@ Spec ──写票(ready-for-agent)──> Dev ──开MR(in-review)──> Revi
 - Dev Bot **不得**猜、不得改验收标准、不得扩大范围；不合格就退回。
 - 任何变更**必须**走「改票状态 / 退回」或「新票」，禁止静默修改。
 - **只有 Merge Bot 可以 merge**；其他 Bot 不得 merge，Merge Bot 也只在门禁全绿时执行。
-- **Architect Bot 是旁路角色**：人工触发，不参与上面的状态链，不写票的 `Status:`；它的结论要变成任务时，由 Spec Bot 开票或 Dev Bot 建重构票。SPEC 的 `架构命中` 信号与 `architecture.md` 只作为拆票输入，不改变票的状态。
+- **Architect Bot、Design Bot、Chief Bot 是旁路角色**：都不参与上面的状态链、不写票的 `Status:`。Architect / Design 人工按需触发；Chief 只做全局计划/摘要与只读停滞观察/告警。Architect 的结论要变成任务时，由 Spec Bot 开票或 Dev Bot 建重构票；SPEC 的 `架构命中` 信号与 `architecture.md` 只作为拆票输入，不改变票的状态。
 
 ---
 
@@ -76,7 +78,7 @@ Spec ──写票(ready-for-agent)──> Dev ──开MR(in-review)──> Revi
 
 **Status:** ready-for-agent
 
-**MR:** <GitLab MR 链接，Dev 开 MR 后填；未开时留空>
+**MR:** <GitLab MR 或 GitHub PR 链接，Dev 开 MR/PR 后填；未开时留空>
 
 - [ ] 验收标准 1（可观测、可测试）
 - [ ] 验收标准 2
@@ -169,10 +171,10 @@ needs-decision ──裁定+Design齐备──▶ ready-for-agent
 - **`needs-decision → ready-for-agent` 是唯一带内容校验的回程边**（item 57）：`ticket.sh` 要求票面 `**Design:**` 为 `<path> @ <sha>` 形态、文件在仓内（相对仓根）存在、sha 在仓内可达（`git cat-file -e <sha>^{commit}`），三项全过才放行，本地裸写与端口写同一规则；不设 `needs-decision → needs-spec-rework` 回退边（已裁定待补产物的票靠分诊规则保持 `needs-spec-rework` 可见，不靠状态回退）。
 - 除 `claim`（→in-progress）、`release`（→ready-for-agent）、`close`（→done）之外的中间状态，用 `scripts/ticket.sh status <id> <state>` 完成（local 后端校验转移并自动 commit+push，见第 12 节命令）。`hold` / `needs-decision` 可从任意状态进入；退出 `hold` 仍需人工改 `**Status:**` 行，退出 `needs-decision` 只能走下条回程边。
 - 一张票同一时刻只有一个 owner，且只由 owner 改状态，避免并发冲突。
-- **票状态只写在默认分支上。** `.scratch/` 是五个常驻 Bot 唯一的交接通道，而 `ticket-watch` 读的是默认分支 checkout 的工作树。状态提交在功能分支上时，其它 Bot 的 checkout 看不到它（2026-12-08 的 05 票因此卡在 dev→review 近 9 小时），合并时还会在票文件上撞冲突。功能分支**不得**携带 `.scratch` 改动。
+- **票状态只写在默认分支上。** `.scratch/` 是五个常驻流水线 Bot 唯一的交接通道，而 `ticket-watch` 读的是默认分支 checkout 的工作树。状态提交在功能分支上时，其它 Bot 的 checkout 看不到它（2026-12-08 的 05 票因此卡在 dev→review 近 9 小时），合并时还会在票文件上撞冲突。功能分支**不得**携带 `.scratch` 改动。
 - **中间状态用 `scripts/ticket.sh status` 写。** 它校验当前 checkout、校验状态转移、先 `pull --ff-only`、只提交这张票的 `**Status:**` 行并推送；在功能分支/worktree 里调用会改写默认分支那份。`claim` / `release` / `close` 负责 `ready-for-agent→in-progress`、`in-progress→ready-for-agent`、`→done`，这三条边不许用 `status` 走。
-- **看 diff 不要切共享 checkout。** Review / QA 用 `git fetch origin merge-requests/<iid>/head` 后 `git diff main...FETCH_HEAD`，或 `git worktree add --detach`；共享 checkout 保持在默认分支。
-- **不要在 GitLab 网页或另一台机器上直接改 `**Status:**`。** automation 的 precheck 直接读本地 `.scratch`、不做 `git pull`，远端改了本地就会落后、漏票。
+- **看 diff 不要切共享 checkout。** Review / QA 用 `git fetch origin merge-requests/<iid>/head`（GitLab）或 `git fetch origin pull/<iid>/head`（GitHub）后 `git diff main...FETCH_HEAD`，或 `git worktree add --detach`；共享 checkout 保持在默认分支。
+- **不要在 GitLab / GitHub 网页或另一台机器上直接改 `**Status:**`。** automation 的 precheck 直接读本地 `.scratch`、不做 `git pull`，远端改了本地就会落后、漏票。
 - `done` 由 Merge Bot 在 merge 后置。若人明确授权某个 agent 代为 merge，merge 后的 done 提交信息里写 `(owner-authorized)`，作为授权留痕。
 
 ---
@@ -255,7 +257,7 @@ Review 看到真实 diff 后定档，写进交接块的 `- QA:` 行；QA 只升�
 1. 按依赖顺序写票：`.scratch/<slug>/issues/01-...md`、`02-...md` …
 2. 每张票 `Status: ready-for-agent`、`MR:` 空、验收用勾选框；`**Surface:**`、`**Design:**`、`**模块:**` 与 `**测试 seam:**` 必填。代码票缺 `**测试 seam:**`（1–2 个公共行为边界或 `n/a`）不得交接，补写后再交（否则接收方置 `needs-spec-rework`）。
 3. `ui` 票交接前，PROTOTYPE 必须已冻结（`design-contract.md` / `design-delta.md` + owner 签字）。
-4. `git pull --ff-only` → 提交 `.scratch/` → `git push`。**票提交进 GitLab 才共享。**
+4. `git pull --ff-only` → 提交 `.scratch/` → `git push`。**票提交进项目仓库（GitLab / GitHub）才共享。**
 5. 在父 spec 写一段交接记录（就绪 / 阻塞清单 + spec 链接 + feature-slug）。
 6. 通知 Dev（可选提醒；主通道是它自己的定时扫描）：
    ```bash
@@ -329,7 +331,7 @@ REJECT: <票号>
 
 ### 8.1 合并门禁（Merge Bot 执行）
 
-一个 GitLab MR 可以合并，**必须同时满足**：
+一个 MR / PR 可以合并，**必须同时满足**：
 
 - [ ] CI 绿（有 pipeline 时）；没有 runner 时，由 Merge Bot 在 MR head SHA 的干净 worktree 里重跑项目测试
 - [ ] Review Bot 无未解决 Blocker（票已到过 `review-approved`）
@@ -425,16 +427,21 @@ scripts/ticket.sh status <id> in-review     --note "MR !<n>" --local .scratch/<s
 scripts/ticket.sh status <id> review-approved --local .scratch/<slug>/issues
 scripts/ticket.sh status <id> ready-to-merge  --local .scratch/<slug>/issues
 # 默认分支检测顺序：$TICKET_DEFAULT_BRANCH → origin/HEAD → main
-# 需要看 MR 的 diff 而不切共享 checkout：
-#   git fetch origin merge-requests/<iid>/head && git diff main...FETCH_HEAD
+# 需要看 MR/PR 的 diff 而不切共享 checkout：
+#   GitLab: git fetch origin merge-requests/<iid>/head && git diff main...FETCH_HEAD
+#   GitHub: git fetch origin pull/<iid>/head && git diff main...FETCH_HEAD
 
-# 4. 合并（Merge Bot 自动执行；下面是它用的命令）
+# 4. 合并（Merge Bot 自动执行；merge-once.sh 按 origin URL 自动分派 gh / glab）
+# GitLab：
 glab mr note  <mr> -m "..."                        # 门禁失败时留证据
 glab mr merge <mr> --remove-source-branch --auto-merge=false --yes
+# GitHub（PR）：
+gh pr view   <pr> --comments
+gh pr merge  <pr> --merge --delete-branch
 git pull --ff-only && git log -1 --oneline        # 核对合并结果
 
 # 5. 验收全勾后关票（done）
-scripts/ticket.sh close <id> --local .scratch/<slug>/issues --body "MR !<mr> merged; tests: <cmd> PASS"
+scripts/ticket.sh close <id> --local .scratch/<slug>/issues --body "MR !<mr> / PR #<pr> merged; tests: <cmd> PASS"
 
 # 6. 退回 ready（返工后重来）
 scripts/ticket.sh release <id> --local .scratch/<slug>/issues
@@ -443,10 +450,13 @@ scripts/ticket.sh release <id> --local .scratch/<slug>/issues
 #    status 已自己提交推送；只有 claim / release / close / comment 需要手动提交
 git add .scratch/ && git commit -m "ticket(<NN>): <state>" && git push
 
-# GitLab MR 读取/评论（开项目时装 glab 并登录；也可用 GitLab API）
+# MR/PR 读取/评论（GitLab 用 glab，GitHub 用 gh；也可用对应 API）
 glab mr view  <mr>
 glab mr diff  <mr>
 glab mr note  <mr> -m "..."
+gh pr view    <pr>
+gh pr diff    <pr>
+gh pr comment <pr> --body "..."
 ```
 
 > `status`（local 后端）按状态机校验来源状态，拒绝非法转移，并自动 `git pull --ff-only` → commit → push：
@@ -456,19 +466,15 @@ glab mr note  <mr> -m "..."
 
 ---
 
-## 附录 A：开工前设置（每个 GitLab 项目一次）
+## 附录 A：开工前设置（每个项目一次，GitLab 或 GitHub）
 
-1. 建/指定私有 GitLab 仓库，Bot 工作区指向它，`git remote -v` 确认。
+1. 建/指定 GitLab 或 GitHub 仓库，Bot 工作区指向它，`git remote -v` 确认 origin 地址（merge 脚本据此分派 `glab` / `gh`）。
 2. `.scratch/` **不要**被 `.gitignore` 忽略；票要随仓库提交。
-3. 安装并登录 `glab`（或配 GitLab token），`glab mr list` 能跑。
+3. 安装并登录 `glab`（GitLab）或 `gh`（GitHub），`glab mr list` / `gh pr list` 能跑。
 4. 把本文件放到项目 `docs/agents/handoff.md`（或加引用），bot 才有依据。
 5. 在 `.scratch` 里跑一次 to-spec → to-tickets，验证 `ticket.sh next/claim/close --local`。
-6. 建定时扫描 automation（不用 GitLab 事件）：
-   - Dev：扫 `ready-for-agent` + `changes-requested`
-   - Review：扫 `in-review`
-   - QA：扫 `review-approved`
-   - Merge：扫 `ready-to-merge`
-7. 冒烟：写票 → claim → 开 MR → in-review → review-approved → ready-to-merge → merge-butler merge → done。
+6. 用 `./scripts/init-project.sh <slug> <项目路径> [默认分支]` 登记项目、建 5 条定时扫描 automation（Frontier/Review/QA/Merge/Spec 分诊）、写 `ticket-watch` 配置并拉起监听器；全局侧首次跑 `./scripts/init-global.sh`。
+7. 冒烟：写票 → claim → 开 MR/PR → in-review → review-approved → ready-to-merge → merge-butler merge → done。
 
 ## 附录 B：与技能 / 角色的关系
 

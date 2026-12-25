@@ -8,7 +8,7 @@
 - 定时回归（夜间）
 - 人在 Slack / MR 里 @我
 
-> 不用 GitHub 事件。GitLab 没有事件触发，靠扫描 `.scratch` 的票状态推进。
+> 不依赖托管平台事件；靠扫描 `.scratch` 的票状态推进。
 
 要做：
 0. 先跑取证命令，一次拿到验收清单、Review Digest、PR 改动面与复测结论（GitHub）：

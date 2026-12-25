@@ -1,5 +1,12 @@
 # 通知 run 接线（manual / 读失败）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | manual / 读失败通知 run 的接线与 pending 标记契约 |
+| 维护者 | 工程负责人 |
+
 manual 节点与「effective 读失败」走同一条通知路径：`scan-claim.sh` 到期写 pending 标记并 exit 0，
 被唤醒的 run 第一步读标记、发 Slack DM、清标记、停。**不贴下面的 prompt 片段，通知 run 不会执行**：
 automation 是 live Orca 配置，UUID 不在仓里，所以仓内只留待贴原文。
@@ -13,7 +20,7 @@ $HOME/.orca/bin/notify.sh list  --project <项目绝对路径> --node <spec|dev|
 $HOME/.orca/bin/notify.sh clear --project <项目绝对路径> --node <节点> [--kind manual|failure]
 ```
 
-## 1. 五条 automation prompt：把这段贴在最前面
+## 1. 五条流水线 automation prompt：把这段贴在最前面
 
 每条 automation 的 prompt 第一行保持原有的 `project: <slug>`，紧跟着插入对应一段（路径换成该项目的绝对路径）：
 
@@ -25,10 +32,10 @@ $HOME/.orca/bin/notify.sh clear --project <项目绝对路径> --node <节点> [
 | qa-butler（qa） | `通知闸门先做：跑 $HOME/.orca/bin/notify.sh list --project <路径> --node qa；有输出（exit 0）就只发一条（failure 优先）：orca slack post 给 owner，再 notify.sh clear --project <路径> --node qa --kind <发出的 kind>，然后停，不进 SCAN。` |
 | merge-butler（merge） | `通知闸门先做：跑 $HOME/.orca/bin/notify.sh list --project <路径> --node merge；有输出（exit 0）就只发一条（failure 优先）：orca slack post 给 owner，再 notify.sh clear --project <路径> --node merge --kind <发出的 kind>，然后停，不进 SCAN；manual 的 DM 写明「人合并后跑 ticket.sh close」。` |
 
-DM 内容：`kind=failure` 报项目、`reason`、「已跳过本轮」；`kind=manual` 报票号、状态、票面 MR 链接、
+DM 内容：`kind=failure` 报项目、`reason`、「已跳过本轮」；`kind=manual` 报票号、状态、票面 MR/PR 链接、
 `$HOME/.orca/bin/ticket.sh close <票号> --body '<证据>'`。发送用 `orca slack post @<owner>`。
 
-## 2. 五个 SOUL 的对应行（已在仓内，sync 后生效）
+## 2. 五个流水线 Bot 的 SOUL 对应行（已在仓内，sync 后生效）
 
 每个 SOUL 在「项目解析」之后、「阶段状态机」之前新增一节 `## 第 0 步：通知闸门（先于 SCAN，每轮必做）`，
 逐行原文见各文件：
@@ -37,7 +44,7 @@ DM 内容：`kind=failure` 报项目、`reason`、「已跳过本轮」；`kind=
 - `dev-butler/SOUL.md` → `--node dev`
 - `review-butler/SOUL.md` → `--node review`
 - `qa-butler/SOUL.md` → `--node qa`
-- `merge-butler/SOUL.md` → `--node merge`（额外写明：人合并后 `ticket.sh close`，merge-once 不自动合并）
+- `merge-butler/SOUL.md` → `--node merge`（额外写明：人合并后 `ticket.sh close`；merge 是 `mode: manual` 时 `merge-once` 拒绝自动合并，除非显式 `--force`）
 
 ## 3. 部署顺序（改一条就够用一条，但通知 run 要先能读到标记）
 

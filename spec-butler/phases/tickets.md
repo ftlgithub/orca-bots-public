@@ -44,7 +44,7 @@
   done 🟢 · ready-for-agent 🔵 · in-progress 🟡 · in-review 🟣 · review-approved ✅ · ready-to-merge 🚀 · changes-requested 🔴 · needs-spec-rework 🟠 · needs-decision ❓ · hold ⏸️ · 其它 ⚪
 - 拆票时若发现**同一文件被本 feature 连续 3 张票修改**，或某文件预计净增 > 150 行，回到 spec 的「架构命中检查」补判一次（这是退化信号，不是新增结构信号）。
 - **交接前逐项过 `docs/agents/handoff.md` §4 Definition of Ready**，任一不满足就不进入交接。
-- `git add .scratch/ && git commit && git push`——票提交进 GitLab 才共享。
+- `git add .scratch/ && git commit && git push`——票提交进项目仓库才共享。
 - 按 `docs/agents/handoff.md` §5 在父 spec 写交接记录（就绪/阻塞清单 + spec 路径 + feature-slug），并通知 Dev Bot。
 - **不要关闭或修改父 spec、不要动别人的票。**
 

@@ -1,5 +1,12 @@
 # 分享与安装边界（给新使用者）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 分享与安装边界：需要自备什么、什么不能跨机器复制 |
+| 维护者 | 工程负责人 |
+
 这份文档回答三件事：**拿到仓库后需要自己准备什么**、**什么东西不能从别人机器上复制**、**哪些边界必须在共享前说清**。  
 安装步骤见根目录 [`README.md`](../README.md)；安装前自检见 [`preflight.sh`](../scripts/preflight.sh)。
 
@@ -29,7 +36,7 @@ Bot 的对话记忆、automation UUID、项目注册表、认领锁全部是**�
 | 模型 provider 凭据与 id | Orca 账号内 / `scripts/model-config.env` | 必需 | 所有 Bot 与 automation 的模型都来自 `model-config.env` 单一源；把示例 `open-design/*` / `opencode-go/*` 换成自己账号实际可用的 provider/model id |
 | git 提交身份 | `~/.gitconfig` | 必需 | Bot 提交/合并时用；`git config --global user.name` / `user.email` |
 | GitHub 登录（GitHub 后端） | `gh auth status` / `~/.config/gh` | 按后端 | `gh auth login`；项目仓库权限由自己的 GitHub 账号授予 |
-| GitLab 登录（GitLab 后端） | `glab auth status` / git SSH 或 HTTPS 凭据 | 按后端 | `glab auth login --hostname <你的 GitLab 主机>`；`git push`/MR 权限用自己的账号 |
+| GitLab 登录（GitLab 后端） | `glab auth status` / git SSH 或 HTTPS 凭据 | 按后端 | `glab auth login --hostname <你的 GitLab 主机>`；`git push` / MR（GitLab）或 PR（GitHub）权限用自己的账号 |
 | Slack 连接 | `~/.orca/` 下本机 Orca 配置 | 可选 | 自己的 workspace、自己的 owner `@handle`；`orca slack post @<owner>` 发给自己的账号，不要复用别人的 workspace 或账号 |
 | 飞书 / Lark 应用 | `~/.orca/lark/apps.enc` | 可选 | 只在本机配置自己的 app；**不要**从别人机器复制加密文件或 app 凭据 |
 | 外部工具凭据 | `~/.orca/bot-tool-credentials/*.json` | 可选 | 按需为某个 Bot 配自己的 token；**不要**复制 |
@@ -51,7 +58,7 @@ Bot 的对话记忆、automation UUID、项目注册表、认领锁全部是**�
 | `~/.orca/scan-locks/` | 本机认领锁；跨机器复制会锁住新机器 | 不复制，让新机器从空目录开始 |
 | `~/.orca/ticket-watch/`（含 `stall.conf`、pending、去重状态） | 含 automation UUID、本机事件状态 | `init-global.sh` / `init-project.sh` 重新写 |
 | `~/.orca/portfolio/`、`~/.orca/runtime/` | 前一个使用者的跨项目摘要、运行状态 | 新机器生成自己的 |
-| `~/Library/LaunchAgents/local.orca.zombie-reap.plist` | 指向本机路径与标签 | `init-global.sh` 重新生成并 `launchctl load` |
+| `~/Library/LaunchAgents/local.orca.zombie-reap.plist`、`local.orca.ticket-watch.<slug>.plist` | 指向本机路径与标签 | `init-global.sh` / `init-project.sh` 重新生成并加载 |
 | `~/.orca/bin/`、`~/.agents/skills/` | 由 `sync-runtime.sh` / `install-skills.sh` 从仓库部署 | 各自跑 `bootstrap.sh` 或同步命令 |
 | Slack / 飞书 / `bot-tool-credentials` 等任何凭据 | 属于个人或组织账号 | 各人用自己账号重新连接（见 §3） |
 
@@ -65,7 +72,7 @@ Bot 的对话记忆、automation UUID、项目注册表、认领锁全部是**�
 
 1. **同一项目仓库同一时间只能一台机器跑扫描。**  
    认领锁（`~/.orca/scan-locks/`）、watcher、automation ID 都是机器本地的；两台机器同时扫同一个项目会各自派 session、改票，互相不可见，冲突无法被锁发现。
-   - 换机器前：在旧机器停用/删除该项目的 5 条扫描 automation 和 watcher（或至少不再运行），再在新机器 `init-project.sh`。
+   - 换机器前：在旧机器停用/删除该项目的 5 条流水线扫描 automation、该项目 watcher，以及全局 4 条 chief automation（或至少不再运行），再在新机器 `init-project.sh` / `init-global.sh`。
    - 同一台机器上对一个项目只跑一套（不要重复 `init-project.sh` 同一 slug）。
 2. **凭据不共享。** 见 §3；任何共享包、issue、README 里都不要贴 token 或截图里的密钥。
 3. **模型 provider 自备。** 仓库默认值只是作者示例；Orca 没有 model fallback 链。

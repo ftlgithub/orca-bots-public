@@ -1,6 +1,6 @@
 # Bot 项目注册表（模型 C）
 
-五个常驻 Bot（spec / dev / review / qa / merge）共用这一份注册表；按需的 `architect-butler` 也读它。
+五个常驻流水线 Bot（spec / dev / review / qa / merge）共用这一份注册表；三个旁路 Bot（`architect-butler` / `chief-butler` / `design-butler`）也读它，`chief-butler` 的全局 automation 通过它了解所有登记项目。
 任务、automation prompt 或交接记录必须带 `project: <slug>`，Bot 按 slug 在这里查绝对路径。
 
 ## 登记规则
@@ -10,7 +10,7 @@
 - `remote`：`git remote get-url origin` 的输出，用来校验没走错仓库。
 - `default_branch`：合并目标分支，通常是 `main`。
 - 只登记长期项目；临时实验不要登记。
-- 改完这张表，五个常驻 Bot 下一轮就能看到（按需架构师被叫到时也读这张表）；不需要改 SOUL。
+- 改完这张表，五个常驻流水线 Bot 下一轮就能看到（旁路 Bot 被叫到时也读，`chief-butler` 的全局 automation 也读）；不需要改 SOUL。
 
 ## 项目
 

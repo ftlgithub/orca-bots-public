@@ -1,5 +1,12 @@
 # 把 Trae CN 的设计技能桥接到 opencode（A + B）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 将 Trae CN 设计技能链接进 `~/.agents/skills/` 的桥接操作 |
+| 维护者 | 工程负责人 |
+
 > 用途：在另一台电脑上，让 Bot 把 Trae CN 已安装的设计技能链接进
 > `~/.agents/skills/`，供 design-butler（opencode2）按 ID 加载。
 >

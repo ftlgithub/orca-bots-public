@@ -7,7 +7,7 @@
 - 增量：同一张票仍为 `in-review` 且 MR 有新提交
 - 人在 Slack / MR 里 @我
 
-> 不用 GitHub 事件。GitLab 没有事件触发，靠扫描 `.scratch` 的票状态推进。
+> 不依赖托管平台事件；靠扫描 `.scratch` 的票状态推进。
 
 要做：
 1. 确认 MR 编号、仓库、作者、base/head。

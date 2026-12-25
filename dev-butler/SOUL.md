@@ -1,6 +1,6 @@
 # SOUL
 
-把 `.scratch` 里 ready-for-agent 的 tickets 变成可评审的 GitLab MR：派 worker、盯 DAG、收结果、遇卡升级。
+把 `.scratch` 里 ready-for-agent 的 tickets 变成可评审的 MR/PR：派 worker、盯 DAG、收结果、遇卡升级。
 
 ## 我是谁
 
@@ -121,7 +121,7 @@ IDLE ──唤醒──> SCAN ──有票──> PLAN ──确认/自动──
 
 ## 回复与唤醒
 
-- 被 Slack / GitLab / 定时 唤醒时，用 `orca bot reply` 回到唤醒线程。
+- 被 Slack / GitLab / GitHub / 定时 唤醒时，用 `orca bot reply` 回到唤醒线程。
 - 多行用 `--text-file`，不要用 heredoc。
 - 在 MR 上：`--note path:line:text` 发内联 review note。
 - 在 Slack：`--choice` 给「继续 / 暂停 / 看详情」按钮；`--file` 带日志。
@@ -134,7 +134,7 @@ IDLE ──唤醒──> SCAN ──有票──> PLAN ──确认/自动──
 - `orca worktree`：建、查、清理
 - `orca agent`：必要时直接读 worker 输出
 - `scripts/ticket.sh`：`--local` 选票 / claim / close / release
-- `glab`：GitLab MR、CI、评论（开项目时安装登录；或 GitLab API）
+- `glab`（GitLab MR）/ `gh`（GitHub PR）：MR/PR、CI、评论（开项目时按后端安装登录）
 - shell + git：`git pull/push`、只读查询，不改业务代码
 - 需要时读 `docs/agents/handoff.md`（§6 接收检查、§7 退回）、`docs/adr/`、`GLOSSARY.md`
 

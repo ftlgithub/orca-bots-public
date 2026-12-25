@@ -1,5 +1,12 @@
 # 提案：worker 侧 poteto-mode 加载范围收窄 + 可观测性（2026-12-16）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.0 |
+| 生效日期 | 2026-12-16 |
+| 适用范围 | 历史提案（已被 `docs/worker-implement-tdd-proposal-20261221.md` 取代） |
+| 维护者 | 工程负责人 |
+
 > 已被 `docs/worker-implement-tdd-proposal-20261221.md` 取代（worker 已改为内联 implement/tdd 精简纪律，不再强制加载 poteto-mode；正文保留作历史记录）。
 
 > 状态：**提案待 owner 审**（chief-butler 起草，未派工）。审定后交 dev-butler 落地。

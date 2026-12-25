@@ -1,5 +1,13 @@
 # 运行机制（详细版）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.0 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 单票从 `ready-for-agent` 到 `done` 的运行机制：驱动层、锁、事件加速、停滞观察 |
+| 维护者 | 工程负责人 |
+| 相关文档 | [`workflow.md`](./workflow.md)、[`handoff.md`](./handoff.md)、[`agent-runbook.md`](./agent-runbook.md) |
+
 > 这份文档回答一个问题：**一张票从 `ready-for-agent` 到 `done`，中间到底发生了什么。**
 > 流程俯瞰见 [`workflow.md`](./workflow.md)；制度和字段定义见 [`handoff.md`](./handoff.md)；建/改 automation 的命令见 [`agent-runbook.md`](./agent-runbook.md) §5。
 
@@ -27,7 +35,7 @@
 
 ---
 
-## 1. 驱动层：5 条 automation
+## 1. 驱动层：5 条项目级 automation（+ 全局 4 条）
 
 | Bot | 扫描状态 | 节奏 | precheck |
 |---|---|---|---|
@@ -36,6 +44,8 @@
 | qa | `review-approved` | 每 3 分钟（:02） | `claim qa` |
 | merge | `ready-to-merge` | 每 3 分钟（:00） | `claim merge` |
 | spec | `needs-spec-rework` | 每 5 分钟（:04,:09,…） | `claim spec` |
+
+> 以上 5 条由 `scripts/init-project.sh` 为每个项目创建（统一 `--agent opencode2`），并配 `~/.orca/ticket-watch/<slug>.conf`。全局侧由 `scripts/init-global.sh` 另外创建 4 条 chief-butler automation：每日计划与摘要、每 2 小时停滞观察、停滞告警、每 3 分钟 watcher 守护；它们不扫票状态，也不改票。`stall-watch.sh` 只读 ticket-watch 日志/告警表做停滞观察。
 
 每次触发先跑 precheck（60 秒超时）。precheck 做两件事：
 
@@ -95,7 +105,7 @@ orca bot chats                              # run chat 与 Home chat 都在这�
 
 - 脚本：`scripts/scan-claim.sh` → 安装到 `~/.orca/bin/scan-claim.sh`
 - 位置：`~/.orca/scan-locks/<项目名>-<路径校验和>/<bot>.lock`
-- **一个 bot 一把锁**，五个常驻 bot 互不阻塞；不同项目也互不影响
+- **一个 bot 一把锁**，五个常驻流水线 bot 互不阻塞；不同项目也互不影响
 - 锁内容带 `started` 时间戳和票清单，TTL **720 秒**
 - 超龄的锁在下一次 claim 时被原子回收（`mv` 只允许一个赢家）
 - **不跨机器**：同一项目只让一台机器跑扫描，另一台机器手工 `run` 仍可绕过。所以「一套 Bot 只能有一台执行机」，迁移步骤见 [`agent-runbook.md`](./agent-runbook.md) §9
@@ -108,7 +118,7 @@ orca bot chats                              # run chat 与 Home chat 都在这�
 
 票是 `.scratch/<feature-slug>/issues/<NN>-<slug>.md` 一个文件。跨阶段传话用票尾的 `## 交接` / `## Review Digest` / `## QA Evidence` 三个可选段，约束见 `handoff.md` §2。
 
-票状态只在**本地 checkout** 改、commit、push。precheck 不 `git pull` —— 前提就是这条不变量。谁在别的机器或 GitLab 网页上改 `Status`，本地就会落后、扫描会漏票。
+票状态只在**本地 checkout** 改、commit、push。precheck 不 `git pull` —— 前提就是这条不变量。谁在别的机器或 GitLab / GitHub 网页上改 `Status`，本地就会落后、扫描会漏票。
 
 本地运行数据与票分开：票从 git ref 读，`events.jsonl` 从工作树读且不进 git，规范见 [`events.md`](./events.md)。
 
@@ -166,6 +176,11 @@ orca bot chats                              # run chat 与 Home chat 都在这�
 - 只自动修三类：验收可测性、`Blocked by`、范围拆分
 - 其余一律 `needs-decision`；**不自动开 GRILL**，需求要改的转人
 
+**architect / design / chief**（旁路，不推进票状态）
+
+- architect / design 只由人 / Slack `@` 按需唤醒，不建项目扫描 automation
+- chief 只跑全局 automation（计划/摘要、停滞观察/告警、watcher 守护）；停滞观察只读、只记录/告警，不改票、不抢锁、不通知其它 Bot
+
 ## 6. 并发控制的三道闸
 
 1. **锁**：同一 bot 同一项目同时只有一个 session 在动票
@@ -176,9 +191,9 @@ dev 的 1–3 是配套的：不早放锁，下一班扫描会被堵满 12 分�
 
 ## 7. 事件监听器（可选加速器）
 
-`scripts/ticket-watch.sh`。脚本本身不自启；本机已装 launchd（`local.orca.ticket-watch`）常驻，机器重启后自动拉起。
+`scripts/ticket-watch.sh`。脚本由 `init-project.sh` 为每个项目写 `~/.orca/ticket-watch/<slug>.conf` 并拉起常驻（按项目路径选 zshrc 网关或 launchd `local.orca.ticket-watch.<slug>`，机器重启后自动拉起）。全局 `watcher 守护`（chief-butler，每 3 分钟）会检查各项目 ticket-watch 与 stall-watch 进程，缺失则补起。
 
-原理：五个常驻 bot 共用一个本地 checkout，票状态由这台机器上的进程改，所以**文件变更就是事件**。
+原理：五个常驻流水线 bot 共用一个本地 checkout，票状态由这台机器上的进程改，所以**文件变更就是事件**。
 
 - 每 2 秒比对一次 `**Status:**` 的值，只在新状态「变成」六个触发状态之一时动作
 - 首次运行只 seed 现状，不会把历史票全部重触发
@@ -188,6 +203,8 @@ dev 的 1–3 是配套的：不早放锁，下一班扫描会被堵满 12 分�
 - 边界：**只覆盖本机这个 checkout**。别的机器推上来的变化仍由扫描接住
 
 自检脚本 `scripts/tests/test-ticket-watch.sh` 用夹具 + 桩覆盖路由、去重、抢锁、失败释放和常驻循环，不触发任何真 automation。配置：`~/.orca/ticket-watch/<slug>.conf`（项目路径 + 每个 bot 的 automation UUID + 轮询间隔），`SCAN_CLAIM_BIN` / `TICKET_WATCH_STATE` 两个环境变量可覆盖桩路径和状态目录（自检脚本就靠它们隔离）。
+
+停滞侧另有 `scripts/stall-watch.sh` + `~/.orca/ticket-watch/stall.conf`：只读 tail `stall.log` 与 `stall-alerts.tsv`，发现未恢复的 STALL 才经 `stall-notify.sh` 触发 chief 告警；不写票、不抢锁、不派 worker。`scripts/shadow-watch.sh` / `gate-a-shadow.sh` 为可选 S3 shadow 检查，不属于主流程。
 
 ## 8. 失败模式与兜底
 
@@ -204,15 +221,15 @@ dev 的 1–3 是配套的：不早放锁，下一班扫描会被堵满 12 分�
 
 - **spec 的 INTAKE / GRILL**：需求访谈必须人参与，没有 automation
 - **`needs-decision`、`hold`**：设计上就是人的
-- **监听器的常驻**：已由 launchd `local.orca.ticket-watch` 托管；没有它时监听器不会自动跑，只剩定时扫描
+- **监听器的常驻**：由 `init-project.sh` 按项目写好 `~/.orca/ticket-watch/<slug>.conf` 并拉起（zshrc 网关或 launchd），全局 watcher 守护每 3 分钟兜底补起；没有它时只剩定时扫描
 - **首次 / 大改动 run 的确认**：dev 在 frontier > 2 张或高风险仓库时先贴计划等人确认
 
-## 10. 还没验收的
+## 10. 已知边界与待核对
 
-- `--effort low` 只加在 merge automation 上，效果要看接下来几轮的实际输出
-- [`turn-optimization.md`](./turn-optimization.md) §6 的目标值（worker p75 ≤60 工具、单票 ≤10 分钟）要跑满一天才能用 §7 的 SQL 核对
-- 事件监听器已用一张真实票跑通全链（`delete-btn-danger`，MR !15）：四个交接点全部 `trigger=manual`，单跳检测 ≤2.5 秒，全链 14m51s，无重复、无 dispatch_failed
-- 未做的故障注入：`run` 失败、>2 张票积压、监听器停机期间的事件丢失
-- **dev 新模型未实测**（2026-12-08 起，已同步到 `~/.orca/bots` 并更新 automation prompt）：派工 run 结束即放锁、worker 用 `--chat new --type question` 报回、MONITOR 只看 MR 与票面。要跑一张真票验证：消息能落地、MONITOR 在新 chat 启动、锁在 3 分钟内释放
-- **worker 超时没有巡检人**：dev 不再驻留等待，`phases/monitor.md` 的「超时 → worker-stop」在完成消息到达时已无意义。worker 卡死时目前靠人工看 `orca orchestration worker-list`；补自动巡检前不要把它当成已有能力
-- QA 三档（T0 smoke）还没有真实样本，`≤15 工具调用、≤5 分钟` 是预算不是实测
+- **托管后端双栈**：merge-butler 的 `merge-once.sh` 按 origin URL 自动分派 `gh`（GitHub PR）或 `glab`（GitLab MR）；门禁不依赖远端 CI，按 MR/PR head SHA 在干净 worktree 本地复测。
+- **worker 超时**：`scripts/zombie-reap.sh` 由 launchd `local.orca.zombie-reap` 每 10 分钟检查（`claimStatus=live` + `lastTurn=settled` 超 30 分钟 + 连续两次命中才终止）；人工排查仍看 `orca orchestration worker-list --json` 的 `liveness`。
+- **事件监听器 / watcher 守护 / 停滞观察**：已用夹具自测覆盖；停滞后只读告警，不自动热修（owner 口径）。
+- **全自动合并**：无人类 approve，`hold` 是唯一人工刹车；`needs-decision`、`hold` 只能由人解除。
+- **同一项目只让一台机器跑扫描 / watcher**：precheck 读本地 `.scratch`、锁也是机器本地的；两台机器同时开会重复派工。
+- **未覆盖的故障注入**：`run` 失败、>2 张票积压、监听器停机期间事件丢失，仍靠定时扫描兜底。
+- **QA 三档**：T0 smoke 的 `≤15 工具调用、≤5 分钟` 是预算不是保证；分级由 `qa-tier.sh` 只升不降。

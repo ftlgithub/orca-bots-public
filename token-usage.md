@@ -1,8 +1,17 @@
 # Token 用量实录（2026-12-06 起，含 12-07/12-08 优化后样本）
 
-五个常驻 Bot 一次会话大概烧多少 token、钱花在哪、怎么复测。样本是本机 2026-12-06 与 2026-12-07 的真实会话，不是估算。按需的 `architect-butler` 没有 automation，不在本表统计范围内。
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 常驻 Bot 会话与单票 Token 用量实录与复测口径 |
+| 维护者 | 工程负责人 |
 
-> 结论先放这里：**一次扫描 20–150 万 token，一张票走完全流程约 700–1000 万**；其中 95% 是缓存的上下文重放，真正新读进来的只有 3–9 万。12-08 之前模型是免费的，消耗的是请求速率而不是钱；12-08 晚免费额度触发 429 后，五条 automation 已切到付费 `deepseek-v4.1-flash`（60% off），之后的样本按真实账单算。按 60% off 价折算，一天约 **$1.2**、一张票约 **$0.09–0.14**（见 §5）。
+> **历史口径说明（2026-12-25）**：本文是 2026-12-06 起的历史实测快照，当时的模型、价格与 automation 结构已与当前不同（当前为每项目 5 条扫描 + 全局 4 条 automation）；模型单一源见 [`scripts/model-config.env`](./scripts/model-config.env)，现行矩阵见 [`bot-model-plan.md`](./bot-model-plan.md) §10。
+
+五个常驻流水线 Bot（spec / dev / review / qa / merge）一次会话大概烧多少 token、钱花在哪、怎么复测。样本是本机 2026-12-06 与 2026-12-07 的真实会话，不是估算。旁路 Bot（architect / chief / design）不在本表统计范围内。
+
+> 结论先放这里：**一次扫描 20–150 万 token，一张票走完全流程约 700–1000 万**；其中 95% 是缓存的上下文重放，真正新读进来的只有 3–9 万。12-08 之前模型是免费的，消耗的是请求速率而不是钱；12-08 晚免费额度触发 429 后，五条流水线 automation 已切到付费 `deepseek-v4.1-flash`（60% off），之后的样本按真实账单算。按 60% off 价折算，一天约 **$1.2**、一张票约 **$0.09–0.14**（见 §5）。
 > **2026-12-13 补充**：UI 重项目（`acme-plugin` S1/S2，21 张票）实测 **≈34M token / 票、0.32% Go 额度/票**，是上面后端小票样本的 4.7 倍；口径与原因同内部复盘记录（未随公开包分发）。
 
 ---
@@ -14,7 +23,7 @@
 - `provider_unsupported`：`This agent does not report usage to Orca yet.`
 - `run_not_finished`：只对完成的 run 采集
 
-所以数据直接从 opencode 的会话库读。**注意库不止一个**：`~/.local/share/opencode/opencode.db` 里 bot 会话在 `session` 表，`session_v2` 只有旧数据；opencode2 另有 `~/.local/share-v2/opencode/opencode.db` 的 `session_v2`。下表字段以有 `session_v2` 的库为准；多库测绘见 [`acme-plugin.md`](./acme-plugin.md) §4.3。字段是每会话累计值：
+所以数据直接从 opencode 的会话库读。**注意库不止一个**：`~/.local/share/opencode/opencode.db` 里 bot 会话在 `session` 表，`session_v2` 只有旧数据；opencode2 另有 `~/.local/share-v2/opencode/opencode.db` 的 `session_v2`。下表字段以有 `session_v2` 的库为准；多库测绘见内部复盘记录（未随公开包分发）。字段是每会话累计值：
 
 | 字段 | 含义 |
 |---|---|
@@ -33,7 +42,7 @@
 - 免费模型 `opencode/deepseek-v4.1-flash-free` 计费为 0；这里的数字是**用量**，不是账单。按收费模型折算见 §5。
 - **跨机器统计不到**：用量只写在各执行机的 `~/.local/share/opencode/opencode.db`。2026-12-09 的 `server-modularization` 9 张票在另一台电脑执行，本机只有票据和 git 记录，没有对应会话，token 无法合并计算。多机执行时，每台机器各算各的。
 
-> **2026-12-10 补充**：在 Orca 设置里打开 opencode 统计后，Orca 会自行扫描 `opencode.db` 并聚合到 `~/Library/Application Support/orca/orca-opencode-usage.json`（`sessions[]` + `dailyAggregates[]`，含 token 与 `estimatedCostUsd`）。这省掉了手写 SQL，但 **automation run 的 `usage` 仍是 `null`**；时长与工具轮数仍要查本文用的 `session_v2` / `session_part`。详见 [`acme-plugin.md`](./acme-plugin.md) §4.3。
+> **2026-12-10 补充**：在 Orca 设置里打开 opencode 统计后，Orca 会自行扫描 `opencode.db` 并聚合到 `~/Library/Application Support/orca/orca-opencode-usage.json`（`sessions[]` + `dailyAggregates[]`，含 token 与 `estimatedCostUsd`）。这省掉了手写 SQL，但 **automation run 的 `usage` 仍是 `null`**；时长与工具轮数仍要查本文用的 `session_v2` / `session_part`。多库测绘见内部复盘记录（未随公开包分发）。
 
 ---
 

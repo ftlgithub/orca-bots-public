@@ -1,11 +1,18 @@
-# 六个 Bot 的模型分配方案（OpenCode Go）
+# Bot 模型分配方案（OpenCode Go 选型与现行矩阵）
 
-> 状态：**现行矩阵见 §10（2026-12-22 核对）**。§0–§8 是 2026-12-12 的选型过程与 Go 配额分析，模型值已过时，保留作背景；§9 是变更记录。**改任何模型后必须同步更新 §10 和 §9。**
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | Bot 模型分配方案与选型背景；现行矩阵见 §10，模型单一源为 `scripts/model-config.env` |
+| 维护者 | 工程负责人 |
+
+> 状态：**现行矩阵见 §10（2026-12-25 核对，以 `scripts/model-config.env` 为单一源）**。§0–§8 是 2026-12-12 的选型过程与 Go 配额分析，模型值已过时，保留作背景；§9 是变更记录。**改任何模型后必须同步更新 §10 和 §9。**
 > 数据来源：`https://opencode.ai/inference/go/v1/models` 与 `/v1/usage`（本机 key 实测，2026-12-12）、
 > `orca-opencode-usage.json`（12-10 至 12-12 实际用量）、`token-usage.md`（每 Bot 中位 token）。
-> 关联：[`token-usage.md`](./token-usage.md)（成本口径）、[`acme-plugin.md`](./acme-plugin.md）（下一个试点项目）。
+> 关联：[`token-usage.md`](./token-usage.md)（成本口径）、[`multi-project-setup.md`](./multi-project-setup.md)（项目登记与扫描 automation）。
 
-## 0. 结论
+## 0. 结论（2026-12-12 历史快照）
 
 **现在跑的是「四个走 Go、两个留免费」，其中 review 单独用 GLM 家族，与写码的 DeepSeek 分开。**
 
@@ -66,7 +73,7 @@
 - **数据保留**：`gpt-*`、`claude-*`、`gemini-*`、`grok-4.7` 都是 30–55 天保留（非 ZDR）；`deepseek`、`glm`、`kimi`、`hy4`、`mimo`、`qwen`、`minimax` 是 0 天。
 - **训练数据**：`muse-spark-*-contributor`、`iceman-contributor-free`、`beam-contributor` 会拿 prompt 训练。私有代码仓库**不要用**。
 
-## 2. 六个 Bot 的角色画像
+## 2. 角色画像（2026-12-12 历史快照）
 
 来自 `token-usage.md` 的实测中位数：
 
@@ -262,68 +269,55 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 | 2026-12-22 | 补全 §10：8 个 Bot + 35 条 automation + 全部模型落点 + 维护规则 |
 | 2026-12-22 | merge-butler 会话模型 `opencode-go/subq-savant-1.4-free` → `opencode-go/hy4-flash`（owner 确认；与待合并扫描一致） |
 | 2026-12-22 | review-butler 会话模型 `open-design/deepseek-v4.1-flash-1214` → `opencode-go/hy4-flash`（owner 确认；与 `REVIEW_BOT_MODEL` 统一，评审不再依赖 1214 checkpoint） |
+| 2026-12-25 | 以 `scripts/model-config.env` 为单一源重写 §10：移除 live 项目快照与 `-eco` / `-1214` 过时口径；明确每项目 5 条扫描 + 全局 4 条 automation、chief 留空不限制、design 纳入 `DESIGN_BOT_MODEL`、free 模型禁用 |
 
-## 10. 当前模型矩阵与全部落点（2026-12-22 核对）
+## 10. 当前模型矩阵与全部落点（2026-12-25 核对，单一源：`scripts/model-config.env`）
 
 > 本节是唯一“现行”口径。§0–§8 是历史选型过程，模型值不再回填。**每次调整模型后，必须更新本节与 §9 变更记录。**
-> 模型 id 速查：`open-design/deepseek-v4.1-flash`（默认，输出 128k）/ `deepseek-v4.1-flash-1214`（1214 checkpoint，输出 32k）/ `deepseek-v4.1-flash-eco`（试点，更便宜）/ `open-design/deepseek-v4-pro`（architect，effort high）/ `opencode-go/hy4-flash`（review / merge）。
+> 模型 id 速查：`open-design/deepseek-v4.1-flash`（默认）/ `open-design/deepseek-v4-pro`（architect，effort high）/ `opencode-go/hy4-flash`（review / merge）；free 模型已禁用。
 
 ### 10.1 Bot 会话模型（8 个）
 
-| Bot | Agent | 会话模型 | effort | 用途 |
+| Bot | Agent（本机默认） | 会话模型（来自单一源） | effort | 用途 |
 |---|---|---|---|---|
-| spec-butler | opencode2 | `open-design/deepseek-v4.1-flash` | 默认 | spec 撰写、拆票、退回票分诊的人工裁决 |
-| dev-butler | opencode2 | `open-design/deepseek-v4.1-flash` | default | 协调、Frontier 派工、monitor 收口 |
-| review-butler | opencode2 | `opencode-go/hy4-flash` | 默认 | 独立评审（2026-12-22 与单一源统一，原 `-1214`） |
-| qa-butler | opencode（V1） | `open-design/deepseek-v4.1-flash` | 默认 | 验收、截图取证（需视觉） |
-| merge-butler | opencode（V1） | `opencode-go/hy4-flash` | 默认 | 合入门禁（2026-12-22 由 free 修正） |
-| architect-butler | opencode2 | `open-design/deepseek-v4-pro` | high | ADR、架构评审 |
-| design-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`DESIGN_BOT_MODEL`，默认 `MODEL_DEEPSEEK_FLASH`） | 默认 | 按需设计（已纳入 model-config.env；live 若仍为 free 见 10.4） |
-| chief-butler | opencode2 | `open-design/deepseek-v4.1-flash-1214` | 默认 | 统筹、派活、升级裁决 |
+| spec-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`SPEC_BOT_MODEL`） | 默认 | spec 撰写、拆票、退回票分诊的人工裁决 |
+| dev-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`DEV_BOT_MODEL`） | default | 协调、Frontier 派工、monitor 收口 |
+| review-butler | opencode2 | `opencode-go/hy4-flash`（`REVIEW_BOT_MODEL`） | 默认 | 独立评审 |
+| qa-butler | opencode（V1） | `open-design/deepseek-v4.1-flash`（`QA_BOT_MODEL`） | 默认 | 验收、截图取证（需视觉） |
+| merge-butler | opencode（V1） | `opencode-go/hy4-flash`（`MERGE_BOT_MODEL`） | 默认 | 合入门禁 |
+| architect-butler | opencode2 | `open-design/deepseek-v4-pro`（`ARCHITECT_BOT_MODEL`） | high（`ARCHITECT_BOT_EFFORT`） | ADR、架构评审 |
+| design-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`DESIGN_BOT_MODEL`，默认 `MODEL_DESIGN`→`MODEL_DEEPSEEK_FLASH`） | 默认 | 按需设计 |
+| chief-butler | opencode2 | 留空不限制（`CHIEF_BOT_MODEL=""`） | — | 统筹、派活、升级裁决 |
 
-### 10.2 Worker 与 Automation（live）
+说明：本机 `qa-butler` / `merge-butler` 的 Bot 默认引擎是 `opencode`（v1），其余 Bot 是 `opencode2`；所有项目扫描 automation 创建时统一显式 `--agent opencode2`，不依赖 Bot 默认。
+
+### 10.2 Worker 与 Automation（模板化，不含 live 项目快照）
 
 **Worker**（dev 派工唯一路径）：`open-design/deepseek-v4.1-flash`。来源 `~/.orca/bin/model-config.env` 的 `WORKER_MODEL`；`dispatch-once.sh` 以 `--agent opencode --model "$WORKER_MODEL"` 启动（V1 agent）。
 
-| Automation | 模型 | runsIn | 用途 |
-|---|---|---|---|
-| Frontier 扫描 · acme-ext | `open-design/deepseek-v4.1-flash` | new | 抢 dev.lock、扫 ready 票、派 worker |
-| Frontier 扫描 · acme-mobile | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| Frontier 扫描 · acme-lib | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| Frontier 扫描 · orca-bots | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| Frontier 扫描 · acme-plugin | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| Frontier 扫描 · acme-api | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 待评审扫描 · acme-ext | `opencode-go/hy4-flash` | new | review 扫描、决定是否评审 |
-| 待评审扫描 · acme-mobile | `opencode-go/hy4-flash` | new | 同上 |
-| 待评审扫描 · acme-lib | `opencode-go/hy4-flash` | new | 同上 |
-| 待评审扫描 · orca-bots | `opencode-go/hy4-flash` | new | 同上 |
-| 待评审扫描 · acme-plugin | `opencode-go/hy4-flash` | new | 同上 |
-| 待评审扫描 · acme-api | `opencode-go/hy4-flash` | new | 同上 |
-| 待验收扫描 · acme-ext | `open-design/deepseek-v4.1-flash` | new | QA 扫描、决定是否验收 |
-| 待验收扫描 · acme-mobile | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 待验收扫描 · acme-lib | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 待验收扫描 · orca-bots | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 待验收扫描 · acme-plugin | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 待验收扫描 · acme-api | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 待合并扫描 · acme-ext | `opencode-go/hy4-flash` | new | merge 扫描、门禁与合入 |
-| 待合并扫描 · acme-mobile | `opencode-go/hy4-flash` | new | 同上 |
-| 待合并扫描 · acme-lib | `opencode-go/hy4-flash` | new | 同上 |
-| 待合并扫描 · orca-bots | `opencode-go/hy4-flash` | new | 同上 |
-| 待合并扫描 · acme-plugin | `opencode-go/hy4-flash` | new | 同上 |
-| 待合并扫描 · acme-api | `opencode-go/hy4-flash` | new | 同上 |
-| 退回票分诊 · acme-ext | `open-design/deepseek-v4.1-flash` | new | needs-spec-rework 分诊（判断/改票） |
-| 退回票分诊 · acme-mobile | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 退回票分诊 · acme-lib | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 退回票分诊 · orca-bots | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 退回票分诊 · acme-plugin | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| 退回票分诊 · acme-api | `open-design/deepseek-v4.1-flash` | new | 同上 |
-| S3 shadow 检查 · acme-api | `open-design/deepseek-v4.1-flash-eco` | new | shadow 失败时发 Slack（试点） |
-| watcher 守护 · ticket-watch/stall-watch 自动补起 | `open-design/deepseek-v4.1-flash-eco` | new | 补起/重启 watcher（试点） |
-| chief 停滞观察 · 每2小时 | 继承 chief chat（`-1214`） | chat | 2 小时停滞观察、异常摘要 |
-| 停滞告警 · chief | 继承 chief chat（`-1214`） | chat | 停滞告警汇总 |
-| 项目统筹 · 每日计划与摘要 | `open-design/deepseek-v4.1-flash` | new | 每日计划与摘要 |
+**每登记项目 5 条流水线 automation**（`init-project.sh` 创建；`--nightly` 可加夜间回归）：
 
-统计（35 条）：open-design flash 19、hy4-flash 12、eco 试点 2、继承 chat 2。项目维度 6 个：acme-ext、acme-mobile、acme-lib、orca-bots、acme-plugin、acme-api。
+| Automation | 模型变量 | 当前模型 | runsIn | 用途 |
+|---|---|---|---|---|
+| Frontier 扫描 · `<slug>` | `FRONTIER_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | 抢 dev.lock、扫 ready 票、派 worker |
+| 待评审扫描 · `<slug>` | `REVIEW_SCAN_MODEL` | `opencode-go/hy4-flash` | new | review 扫描、决定是否评审 |
+| 待验收扫描 · `<slug>` | `QA_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | QA 扫描、决定是否验收 |
+| 待合并扫描 · `<slug>` | `MERGE_SCAN_MODEL` | `opencode-go/hy4-flash` | new | merge 扫描、门禁与合入 |
+| 退回票分诊 · `<slug>` | `SPEC_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | needs-spec-rework 分诊（判断/改票） |
+| 夜间回归 · `<slug>`（可选） | `NIGHTLY_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | 约定回归集，只报新增失败 |
+
+**全局 4 条 automation**（`init-global.sh` 创建）：
+
+| Automation | 模型变量 | 当前模型 | runsIn | 用途 |
+|---|---|---|---|---|
+| 项目统筹 · 每日计划与摘要 | `CHIEF_PLAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | 每日计划与摘要 |
+| chief 停滞观察 · 每2小时 | —（继承 chief chat） | 继承 chief chat | chat | 2 小时停滞观察、异常摘要 |
+| 停滞告警 · chief | —（继承 chief chat） | 继承 chief chat | chat | 停滞告警汇总（`stall-notify.sh` 触发） |
+| watcher 守护 · ticket-watch/stall-watch 自动补起 | `WATCHER_GUARD_MODEL` | `open-design/deepseek-v4.1-flash` | new | 补起/重启 watcher |
+
+**可选**：`S3 shadow 检查 · <slug>`（`init-global.sh --shadow <slug>`）→ `SHADOW_MODEL` = `open-design/deepseek-v4.1-flash`，`runsIn=new`。
+
+统计口径：每登记项目 5 条扫描（+ 可选夜间回归），全局固定 4 条（+ 可选 shadow）。公开文档不再记录 live 项目名、automation UUID 或某一天的条数快照。
 
 ### 10.3 模型落点清单（改模型要同步的地方）
 
@@ -332,20 +326,17 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 | 1 | Bot 会话默认 | Orca profile `bots` / `botsNewerAgents`；`orca bot set --bot <name> --model <id> [--effort]` | 见 10.1 | 该 Bot 未来 chat，以及未单独钉模型的 automation |
 | 2 | 单条 automation | `orca automations edit <id> --model <id>`；`runsIn=chat` 不可设 | 见 10.2 | 该定时任务；`chat` 型继承所在 chat |
 | 3 | dev worker | `scripts/model-config.env` 的 `WORKER_MODEL` → 部署 `~/.orca/bin/model-config.env`；`dispatch-once.sh` 默认读取 | `open-design/deepseek-v4.1-flash` | 所有新派 worker |
-| 4 | 角色单一源 | `scripts/model-config.env` → `./scripts/sync-runtime.sh` → `~/.orca/bin/model-config.env` | 见文件 | `init-project.sh` 默认 + `runtime-health --check` |
-| 5 | OpenCode V2 默认 | `~/.config-v2/opencode/opencode.json` → `model` | `opencode/deepseek-v4.1-flash` | 未设 launch 的 opencode2 会话 |
-| 6 | OpenCode V1 默认 | `~/.config/opencode/opencode.json` → `model` | `opencode/deepseek-v4.1-flash-free` ⚠️ | qa / merge / worker 用 V1 agent，但均显式传模型 |
-| 7 | Orca 全局默认（V1 chat） | Orca 设置 `nativeChatSessionOptions.opencode.model`（无 CLI） | `opencode/deepseek-v4.1-flash-free` ⚠️ | 无 Bot 归属的 opencode 会话 |
-| 8 | 本文档 | `bot-model-plan.md` §10 / §9 | — | 人的查阅口径 |
+| 4 | 角色单一源 | `scripts/model-config.env` → `./scripts/sync-runtime.sh` → `~/.orca/bin/model-config.env` | 见文件 | `init-project.sh` / `init-global.sh` 默认 + `runtime-health --check` |
+| 5 | 本机 opencode / opencode2 默认模型 | 本机 `~/.config/opencode/opencode.json` / `~/.config-v2/opencode/opencode.json` | 不在仓库内 | 只影响未显式设 launch 的会话；Bot / automation 应显式设模型 |
+| 6 | 本文档 | `bot-model-plan.md` §10 / §9 | — | 人的查阅口径 |
 
-### 10.4 已知漂移与例外（2026-12-22）
+### 10.4 已知限制与例外（2026-12-25）
 
-- ~~**merge-butler 会话仍是 free**~~：2026-12-22 已改为 `opencode-go/hy4-flash`，与其待合并扫描一致（owner 确认，见 §9）。
-- **design-butler 会话模型**：已纳入 `scripts/model-config.env` 的 `DESIGN_BOT_MODEL`（默认 `MODEL_DEEPSEEK_FLASH`）；`runtime-health --check` 的 bot 行核对它（`orca bot list` 不回显模型时仍为 `UNVERIFIABLE`）。若 live 仍为 `opencode/deepseek-v4.1-flash-free`，启用前先在 Orca 里换成 `DESIGN_BOT_MODEL` 的值。
-- ~~**review / chief 用 `-1214`**~~：review 已于 2026-12-22 统一为 `opencode-go/hy4-flash`，与 `model-config.env` 一致。**chief 仍用 `-1214`**（输出上限 32k，未固定版是 128k）；它的两条 automation 是 `runsIn=chat`，只能跟随该会话模型。
-- **eco 试点**：S3 shadow、watcher 守护自 2026-12-22 起用 `-eco`；1–2 天后按漏报、格式、工具调用稳定性决定保留或回退 flash。
-- **chief 两条 automation 不能单独设模型**：`runsIn=chat`，继承 chief chat（`-1214`）。
-- **bot 模型不可自动核**：`orca bot list --json` 不回显 model/effort，`runtime-health --check` 的 `ok/drift` 只覆盖 automation；bot 行固定 `UNVERIFIABLE`，需按 §10.5 从 profile 核对。
+- **chief-butler 会话模型留空不限制**：`CHIEF_BOT_MODEL=""`，不强制钉某个模型；它的两条 `runsIn=chat` automation（停滞观察、停滞告警）继承所在 chat 模型，不能单独设 `--model`。
+- **free 模型已禁用**：任何 Bot / automation 都不接 free 模型；free 额度耗尽会表现为 `dispatch_failed`，且 Orca 没有 fallback 链，回退必须显式改成付费模型。
+- **design-butler 已纳入单一源**：`DESIGN_BOT_MODEL` 默认 `MODEL_DESIGN`（= `MODEL_DEEPSEEK_FLASH`）；若某台机器 live 仍是旧模型，启用前用 `orca bot set` 改齐。
+- **历史 `-1214` / `-eco` 试点已结束**：当前 `CHIEF_BOT_MODEL` 留空、`WATCHER_GUARD_MODEL` / `SHADOW_MODEL` 均为 flash，不再使用 `-1214` 或 `-eco`。
+- **bot 模型不可自动核**：`orca bot list --json` 不回显 model/effort，`runtime-health --check` 的 `ok/drift` 只覆盖 automation；bot 行固定 `UNVERIFIABLE`，需从 Orca profile / UI 核对。
 
 ### 10.5 维护规则（每次调整模型必做）
 

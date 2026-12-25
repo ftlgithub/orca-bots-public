@@ -1,5 +1,12 @@
 # scripts/ 目录说明
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | `scripts/` 脚本用途与 `scripts/tests/` 布局索引 |
+| 维护者 | 工程负责人 |
+
 ## 总览
 
 `scripts/` 平铺的是**运行时 / 工具脚本**（`sync-runtime.sh` 逐文件 `cp` 到 `~/.orca/bin`，`RUNTIME_TOOLS` 与 `test-acceptance.sh` §4 均按 flat basename 管理）；**测试脚本集中在 `scripts/tests/`**，不部署到 `~/.orca/bin`。
@@ -34,7 +41,7 @@ scripts/
 
 | 文件 | 是什么（一句话用途） | 谁调用 / 触发 | 部署到 `~/.orca/bin` | 备注 / 组 |
 |---|---|---|---|---|
-| `scripts/scan-claim.sh` | 扫描认领锁入口：`claim/claim-stale/round/renew/release/status/identify`（round 快照 + 身份/回收） | 五个 precheck、`ticket-watch.sh`、`dev-precheck.sh`、Bot 收口命令、`ticket-brief.sh` | 是 | 锁权威（sibling：lock/effective/claim/`scan-claim-json.py`/`predicates.sh`） |
+| `scripts/scan-claim.sh` | 扫描认领锁入口：`claim/claim-stale/round/renew/release/status/identify`（round 快照 + 身份/回收） | 每项目五个 precheck、`ticket-watch.sh`、`dev-precheck.sh`、Bot 收口命令、`ticket-brief.sh` | 是 | 锁权威（sibling：lock/effective/claim/`scan-claim-json.py`/`predicates.sh`） |
 | `scripts/scan-claim-lock.sh` | 锁与身份模块（source）：归属/续期/查活/自动身份/回收/`acquire_lock` | `scan-claim.sh` source | 是 | 锁家族；无独立执行 |
 | `scripts/scan-claim-effective.sh` | effective 读取 / 通知 / 日志模块（source）：`resolve_effective`/`node_state`/`drop_marker`/`alert_read_failure` 等 | `scan-claim.sh` source | 是 | 锁家族 + effective/notify |
 | `scripts/scan-claim-claim.sh` | claim 编排与子命令模块（source）：`write_round_snapshot`/`claim_and_announce`/`cmd_*` | `scan-claim.sh` source | 是 | 锁家族；子命令实现 |
@@ -51,7 +58,7 @@ scripts/
 | `scripts/qa-tier.sh` | QA 分档建议（`suggest` T0/T1/full）与预算计时器（`budget`，超时升档） | QA intake/execute phases、QA automation prompt | 是 | QA |
 | `scripts/notify.sh` | 通知标记与只读闸门（manual/failure pending、list/gate/clear/drop） | log/precheck、`scan-claim.sh`、Bot 通知 run prompt | 是 | notify / 通知闸门 |
 | `scripts/model-config.env` | 模型配置单一源（worker/bot/automation 期望模型） | `dispatch-once.sh`、`init-project.sh`、`runtime-health.sh --check` | 是 | 配置单一源 |
-| `scripts/stall-watch.sh` | 停滞巡检只读 watchdog：in-progress/in-review/QA/max 超阈值告警与去重 | launchd/nohup、人工 `--once`；调 `STALL_NOTIFY_CMD` | 是 | stall |
+| `scripts/stall-watch.sh` | 停滞巡检只读 watchdog：in-progress/in-review/QA/max 超阈值告警与去重；由 `init-global.sh` 拉起，全局 `watcher 守护` automation 每 3 分钟补起 | launchd/nohup、人工 `--once`；调 `STALL_NOTIFY_CMD` | 是 | stall |
 | `scripts/stall-notify.sh` | 停滞告警通知出口：限频调用 `orca automations run <id>` 并记日志/last | `stall-watch.sh`（`STALL_NOTIFY_CMD`） | 是 | stall |
 | `scripts/shadow-watch.sh` | S3 灰度 shadow 采样器：跑门禁 A 追加 `shadow.jsonl` | hourly precheck / 人工 | 是 | shadow / effective |
 | `scripts/gate-a-shadow.sh` | S3 门禁 A shadow 对比：ref 基线 vs 线上 automation/transfer/write，写 switch-log | `shadow-watch.sh`、人工 | 否 | shadow / effective |
@@ -61,7 +68,7 @@ scripts/
 | `scripts/sync-runtime.sh` | 同步 SOUL/phases/refs/scripts/shared 到 `~/.orca/bots`，按 `RUNTIME_TOOLS` 装 `~/.orca/bin` | 人工、`test-runtime-ops.sh` | 否 | 部署 / setup |
 | `scripts/preflight.sh` | 安装前体检：orca/工具/登录/模型配置/技能/运行时，逐项 PASS/WARN/FAIL 与修复命令 | 人工、`bootstrap.sh` | 否 | 部署 / setup |
 | `scripts/bootstrap.sh` | 一键引导安装（幂等）：preflight → 8 Bot `orca bot create --offer` 引导/等待 → sync-runtime → install-skills → init-global → 收尾自检；`--dry-run`/`--skip-*`/`--no-wait`/`--wait`/`--demo <dir>`/`--with-tests` | 人工（README Quickstart） | 否 | 部署 / setup |
-| `scripts/init-global.sh` | 全局（一次性，幂等）初始化：chief 三条 automation + watcher 守护 + `stall.conf`（写 UUID 保留 min_interval）+ portfolio 目录 + zombie-reap plist + 拉起 stall-watch；`--dry-run`/`--sync`/`--no-start`/`--shadow <slug>` | 人工、`bootstrap.sh` | 否 | 部署 / setup |
+| `scripts/init-global.sh` | 全局（一次性，幂等）初始化：chief 4 条全局 automation（每日计划/摘要、每 2 小时停滞观察、停滞告警、watcher 守护）+ `stall.conf`（写 UUID 保留 min_interval）+ portfolio 目录 + zombie-reap plist + 拉起 stall-watch；`--dry-run`/`--sync`/`--no-start`/`--shadow <slug>` | 人工、`bootstrap.sh` | 否 | 部署 / setup |
 | `scripts/create-demo-project.sh` | 生成最小本地 demo 项目（git 仓库 + 两张示例票 + handoff/ticket.sh/predicates.sh；无需 GitLab/GitHub） | 人工、`bootstrap.sh --demo` | 否 | 部署 / setup |
 | `scripts/init-project.sh` | 新项目一键初始化：handoff/.scratch → 登记 → 5 条 automation → ticket-watch 配置/常驻；`--sync` 刷新已有项目（覆盖项目脚本、更新 automation、重启 watcher） | 人工、`sync-project.sh` | 否 | 部署 / setup |
 | `scripts/sync-project.sh` | 按 slug 查注册表并调用 `init-project.sh <slug> <path> --sync`，刷新已登记项目 | 人工、Bot 运行时 skill `bot-runtime-ops` | 否 | 部署 / setup |
@@ -114,7 +121,7 @@ scripts/
                  │   └─ 其他 → scan-claim.sh claim（PREFIRE）                      │
                  └───────────────────────────────┬───────────────────────────────┘
                                                  ▼
- 五个 precheck ────────────────────────────────► scan-claim.sh（锁权威）
+ 每项目五个 precheck ──────────────────────────► scan-claim.sh（锁权威）
    dev-precheck / 其他 precheck                     ├─ scan-claim-lock.sh     锁/身份/回收
                                                    ├─ scan-claim-effective.sh effective 读取/通知/日志
                                                    ├─ scan-claim-claim.sh     round 快照 + 子命令
@@ -138,18 +145,20 @@ scripts/
             zombie-reap.sh（launchd）；check-bot-icons.sh / scan-compare.sh（工具）
 
  部署/初始化：sync-runtime.sh（RUNTIME_TOOLS → ~/.orca/bin + SOUL/phases/refs/shared）
+              init-global.sh（全局 4 条 chief automation + stall.conf + zombie-reap plist + 拉起 stall-watch）
               init-project.sh（新项目）／sync-project.sh <slug>（--sync 刷新已有项目）
                 └──► register-project.sh（~/.orca/bot-projects.md + 项目 scripts/ticket.sh/predicates.sh）
-                                └─► 5 条 automation + ticket-watch zshrc/launchd 配置
+                                └─► 每项目 5 条流水线 automation + ticket-watch zshrc/launchd 配置
 
  测试：scripts/tests/test-all.sh ──► 串行跑 scripts/tests/test-*.sh + acme-plugin/scripts/test.sh
        scripts/test-all.sh 仅 exec 转发；test_isolation_lib.sh 提供生产 state sha 隔离断言。
 ```
 
 深度阅读：
-- `.scratch/runtime-effective/architecture-review-20261220.md`（架构现状/风险/items 84–96 落地）
-- `.scratch/runtime-effective/scan-claim-refactor-20261220.md`（scan-claim Step1–4 拆分方案与接口契约；文中旧测试路径为 item 96 迁移前历史路径）
-- `agent-runbook.md` §5（每小时/每脚本的运行与排障细则）
+- [`docs/locks.md`](../docs/locks.md)（认领锁实现与运行方式）
+- [`bot-model-plan.md`](../bot-model-plan.md) §10（模型单一源与现行矩阵）
+- [`agent-runbook.md`](../agent-runbook.md) §5（每小时/每脚本的运行与排障细则）
+- [`docs/design-skills-bridge.md`](../docs/design-skills-bridge.md)（设计技能桥接）
 
 ## 约定（防漂移）
 

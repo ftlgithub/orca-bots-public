@@ -1,5 +1,14 @@
 # 轮数优化：把探索性试错换成计划性执行
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 轮数优化 P0–P3 的讨论稿、实测依据与目标值 |
+| 维护者 | 工程负责人 |
+
+> **历史口径说明（2026-12-25）**：本文是 2026-12-06 起的历史讨论稿与实测快照，当时的模型、价格与 automation 结构已与当前不同（当前为每项目 5 条扫描 + 全局 4 条 automation）；模型单一源见 [`scripts/model-config.env`](./scripts/model-config.env)，现行矩阵见 [`bot-model-plan.md`](./bot-model-plan.md) §10。
+
 2026-12-06，基于 `acme-api` 一天的实测（60 个会话、1955 轮、2195 次工具调用）。这是讨论稿。
 
 > 2026-12-07 更新：P0（automation 限 2 张 + 逐票 release）、P1（共享 `shared/refs/execution.md`、worker 测试节奏、证据 ≤30 行）、P2（`## 交接` 块、Review Digest）已落地并同步；P3 只在 merge automation 上试了 `--effort low`。
@@ -136,7 +145,7 @@ node --test --test-name-pattern "archive" test/archive.test.js
 - **P0 的「最多 2 张」**：现在 review / QA 的 automation prompt 写的是「评审**所有** in-review 的票」「验收**所有** review-approved 的票」。积压时一个 session 会连续处理很多张，持锁 30 分钟以上，后面的扫描全部跳过。设上限能保证轮转。
 - **P1 的读文件规则**：`read` 工具支持 `offset` / `limit`；shell 用 `rg -n` 定位后 `sed -n 'a,bp'`，不要 `cat`。
 - **P2 的交接块**：新会话的开场成本大约是 SOUL 5k + 票 2k + 代码索引 1k ≈ 8k token（$0.001），比在 1M 上下文里继续漂移便宜。
-- **P3 的 effort**：模型确实支持 `low` / `high` / `max`（`reasoning_options`），但 Orca 侧怎么传我还没验证，建议先小范围试，不要直接改五条 automation。
+- **P3 的 effort**：模型确实支持 `low` / `high` / `max`（`reasoning_options`），但 Orca 侧怎么传我还没验证，建议先小范围试，不要直接改五条流水线 automation。
 
 ---
 

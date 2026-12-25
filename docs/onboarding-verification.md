@@ -1,8 +1,15 @@
 # 干净环境安装验收记录（P2.3）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-24 |
+| 适用范围 | P2.3 干净环境安装验收记录（沙箱模拟） |
+| 维护者 | 工程负责人 |
+
 > 验收日期：2026-12-24  
 > 验收对象：公开仓库当前 `main`（README Quickstart / `bootstrap.sh --demo` / `init-global.sh` / `sync-runtime.sh` / `runtime-health.sh` / `test-all.sh`）  
-> 结论：**沙箱模拟的干净 HOME 全流程通过**。真实 Orca UI、真实模型 provider、launchd 实际加载、Slack/飞书通知、GitHub/GitLab MR 未在沙箱中复现，仍需按 §6 在真实干净账号或第二台 Mac 上补一次人工复核。
+> 结论：**沙箱模拟的干净 HOME 全流程通过**。真实 Orca UI、真实模型 provider、launchd 实际加载、Slack/飞书通知、GitHub/GitLab MR/PR 未在沙箱中复现，仍需按 §6 在真实干净账号或第二台 Mac 上补一次人工复核。
 
 ## 1. 环境与方法
 

@@ -1,5 +1,12 @@
 # 提案：worker 侧用 Matt implement/tdd 精简纪律替换 poteto-mode（含测试 seam 与试点）
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.0 |
+| 生效日期 | 2026-12-21 |
+| 适用范围 | worker 侧 Matt implement/tdd 精简纪律替换 poteto-mode 的提案与试点 |
+| 维护者 | 工程负责人 |
+
 > 状态：**owner 2026-12-21 已批准**（chief-butler 起草，2026-12-21；待开 dev item 落地；§4 试点在落地核验后开始）。
 > 背景：owner 问「dev worker 实施时 pstack 的 poteto-mode 是否有实质帮助 / 是否需要」，以及「mattpocock 的 implement 技能是否适用」。
 > 结论（建议）：**移除 poteto-mode 必读，把 Matt implement/tdd 的承重纪律内联到 pipeline 自有契约；票面增加 `**测试 seam:**`；用一个 dev item 落地，随后拿 3 张真实票做对照。**

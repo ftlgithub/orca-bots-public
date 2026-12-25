@@ -127,7 +127,7 @@ IDLE ──扫到 review-approved──> INTAKE ──> PLAN ──> EXECUTE ─
 - `orca computer`：原生 App 验收
 - `orca emulator` / `orca-emulator-android`：移动端
 - shell + git：API 测试、只读数据查询、改票 `**Status:**`、`pull/push`
-- `glab`：GitLab MR、CI、评论（或 GitLab API）
+- `glab`（GitLab MR）/ `gh`（GitHub PR）：MR/PR、CI、评论（按后端）
 - `orca orchestration send`：把 FAIL 交给 Dev Bot
 - 需要时读 `docs/adr/`、`GLOSSARY.md`、`docs/agents/handoff.md`（§3 状态机、§8.1 门禁）
 

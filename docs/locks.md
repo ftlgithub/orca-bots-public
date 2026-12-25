@@ -1,5 +1,12 @@
 # 扫描锁（认领锁）机制：实现与运行方式
 
+| 项 | 值 |
+|---|---|
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-25 |
+| 适用范围 | 扫描锁/认领锁实现与运行方式（`scan-claim*.sh`、`ticket-watch.sh`、`dev-precheck.sh`） |
+| 维护者 | 工程负责人 |
+
 > 面向所有 Bot 与 owner。覆盖 `scripts/scan-claim*.sh`、`ticket-watch.sh`、`dev-precheck.sh` 的认领锁。
 > 代码基线：2026-12-21（含 item 91/97/103）。
 > 深度入口：`shared/refs/execution.md`（Bot 执行规范）、`agent-runbook.md §5.8`、`scripts/README.md`。
@@ -21,7 +28,7 @@
 | merge-butler | `merge.lock` | 合并 `ready-to-merge` 票 |
 | spec-butler | `spec.lock` | 分诊 `needs-spec-rework` 票 |
 
-chief-butler / architect-butler 不拿这种锁（chief 只写 plan/摘要；architect 按需只读）。worker 也不拿（它只在自己的 worktree 干活）。
+chief-butler / architect-butler / design-butler 不拿这种锁（chief 只写 plan/摘要；architect / design 按需只读）。worker 也不拿（它只在自己的 worktree 干活）。
 
 ---
 
@@ -66,7 +73,7 @@ chief-butler / architect-butler 不拿这种锁（chief 只写 plan/摘要；arc
 
 ```bash
 SC=~/.orca/bin/scan-claim.sh
-P=/Users/me/Documents/workspace/ai-model/acme-lib
+P=/Users/me/work/acme-lib
 
 $SC claim      <bot> <状态|状态1|状态2> <项目> [--adopt] [--wait 秒]  # 有票 + 抢到锁 → exit 0
 $SC claim-stale <bot> <项目> [min_age_sec]     # in-progress 票 mtime ≥ min_age → exit 0

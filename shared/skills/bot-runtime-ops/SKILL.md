@@ -11,13 +11,13 @@ description: >-
 
 把三类操作分开做，不要互相代替：
 
-| 你改了什么 / 要做什么 | 入口命令（在 orca-bot-drafts 仓库根执行） | 范围 |
+| 你改了什么 / 要做什么 | 入口命令（在 orca-bots-public 仓库根执行） | 范围 |
 |---|---|---|
 | Bot 定义、工具脚本（`<bot>/SOUL.md`、`phases/`、`refs/`、`<bot>/scripts/`、`shared/`、`scripts/` 中 `RUNTIME_TOOLS`） | `./scripts/sync-runtime.sh --check` → `./scripts/sync-runtime.sh` | 仓库 → `~/.orca/bots/*`（含 `skills/`）+ `~/.orca/bin/*`；不碰项目、不碰 automation |
 | 已登记项目的文件/配置（`handoff.md`、`scripts/ticket.sh`+`predicates.sh`、5 条 automation 的 prompt/model/precheck、watcher conf/重启） | `./scripts/sync-project.sh <slug>`（可加 `--dry-run`） | 等于 `init-project.sh <slug> <项目绝对路径> --sync`；会覆盖项目内两份脚本，缺的 automation 会补建 |
 | 新项目初始化（`.scratch/`、注册表、ticket 脚本、5 条 automation、watcher conf + 启动） | `./scripts/init-project.sh <slug> <项目绝对路径> [默认分支]` | 首次建项目；已有同名 automation 时默认跳过（不覆盖 prompt/model） |
 
-`REPO` 约定：`$HOME/Documents/workspace/vibe-codeing/orca-bot-drafts`（换机器按实际检出目录；先 `cd "$REPO"`）。
+`REPO` 约定：本仓库 clone 的根目录（如 `$HOME/orca-bots-public`；换机器按实际检出目录；先 `cd "$REPO"`）。
 
 ## 判断顺序
 
@@ -95,7 +95,7 @@ cd "$REPO"
 
 初始化完成后：检查 `git -C <项目> status`，把 `docs/agents/handoff.md`、`scripts/ticket.sh`、`scripts/predicates.sh` 等改动按项目流程提交。
 
-## 四、非 main 默认分支项目（如 acme-lib `sync/v0.4.2`）
+## 四、非 main 默认分支项目（示例：`acme-lib` 的 `sync/v0.4.2`）
 
 **症状**（初始化后 watcher 空转 / 写票报错，先看这三类输出）：
 

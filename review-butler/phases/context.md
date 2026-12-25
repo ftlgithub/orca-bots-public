@@ -42,5 +42,5 @@ echo "brief_rc=$rc"
 `brief_rc` 非 0 → 先补源（见下方「信息不足时」），再评。
 
 信息不足时：
-- 能自己查的自己查（`glab mr view`、`git diff`、读文件）
+- 能自己查的自己查（`glab mr view` / `gh pr view`、`git diff`、读文件）
 - 涉及意图 / 取舍的，直接在 MR 里提问，**不要猜**

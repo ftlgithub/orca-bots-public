@@ -88,7 +88,7 @@ echo "rc=$?"   # 0 = proceed（含 fail-open）；1 = block
   ```
   取不到 `ROUND` 或 `PASS_TARGET` → 不写裸状态：对每张候选取票记 `- 待收口：本轮锁已被回收` 并升级，然后停，让下一轮接手。
 - 补写按 MONITOR 的收口逻辑：
-  - `MR:` 为空时，用 worktree 分支查 GitLab 上的 open MR；查不到（没推分支 / 没开）→ 不补，转 `failed` 并在汇报里点名，别让票悄悄挂着。
+  - `MR:` 为空时，用 worktree 分支查托管平台（GitLab MR 或 GitHub PR）上的 open MR/PR；查不到（没推分支 / 没开）→ 不补，转 `failed` 并在汇报里点名，别让票悄悄挂着。
   - 填 `**MR:**`、写 `## 交接`；`PASS_TARGET=review-approved`（本轮 review 关闭）时，在 `## 交接` 里**固定**加一行 `Review: skipped (review disabled)`。先 `git pull --ff-only` 并单独提交推送这处票面改动，再端口写状态。
   - 端口写状态（不写裸状态）：
     ```bash
