@@ -808,6 +808,64 @@ done
 [ "$parity_ok" -eq 1 ] && ok 'hardcoded_allowed_from == predicate_allowed_from（全部状态）' || true
 
 # ---------------------------------------------------------------------------
+section '11. Blocked by 支持全角顿号/逗号/分号分隔（回归：03-card-and-forms 误判可派）'
+new_case 'blocked-by-cjk-separators'
+reader
+cat > "$P/.scratch/demo/issues/01-a.md" <<'EOF'
+# 01
+
+**Status:** done
+
+- [x] box
+EOF
+cat > "$P/.scratch/demo/issues/02-b.md" <<'EOF'
+# 02
+
+**Status:** in-progress
+
+- [ ] box
+EOF
+cat > "$P/.scratch/demo/issues/03-c.md" <<'EOF'
+# 03
+
+**Status:** ready-for-agent
+
+**Blocked by:** 01（override 读写）、02（生效值与来源）
+
+- [ ] box
+EOF
+cat > "$P/.scratch/demo/issues/04-d.md" <<'EOF'
+# 04
+
+**Status:** ready-for-agent
+
+**Blocked by:** 01，02；
+
+- [ ] box
+EOF
+git -C "$P" add -A
+git -C "$P" commit -q -m 'fixture blockers'
+run_all next
+expect_rc 3 '全角顿号/逗号：02 未 done 时 next 不把 03/04 当可派'
+expect_out 'skip 03: blocked by 02-b\.md' '03 报 blocked by 02（全角顿号分隔）'
+expect_out 'skip 04: blocked by 02-b\.md' '04 报 blocked by 02（全角逗号/分号分隔）'
+run_all claim 03-c
+expect_rc 1 '02 未 done 时 claim 03 被拒'
+expect_out 'a blocker is still open' 'claim 拒绝写明 blocker 未完成'
+cat > "$P/.scratch/demo/issues/02-b.md" <<'EOF'
+# 02
+
+**Status:** done
+
+- [x] box
+EOF
+git -C "$P" add -A
+git -C "$P" commit -q -m '02 done'
+run_all next
+expect_rc 0 '02 done 后 next 放行 03'
+expect_out '^ticket: 03$' 'next 返回 03'
+
+# ---------------------------------------------------------------------------
 printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then
   printf '%s\n' "$FAILED_NAMES"

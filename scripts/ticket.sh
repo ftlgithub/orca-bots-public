@@ -564,6 +564,9 @@ local_blockers_done() {
     [Nn]one*) return 0 ;;
   esac
 
+  raw="${raw//、/,}"
+  raw="${raw//，/,}"
+  raw="${raw//；/;}"
   local IFS=',;'
   for ref in $raw; do
     ref="$(printf '%s' "$ref" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
@@ -605,6 +608,9 @@ local_skip_reason() {
     case "$raw" in
       [Nn]one*) ;;
       *)
+        raw="${raw//、/,}"
+        raw="${raw//，/,}"
+        raw="${raw//；/;}"
         local IFS=',;'
         for ref in $raw; do
           ref="$(printf '%s' "$ref" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
