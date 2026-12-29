@@ -6,6 +6,10 @@
 #   automation=<chief 停滞告警 automation uuid>   # 必填；STALL_ALERT_AUTOMATION 可覆盖
 #   min_interval=60                              # 限频窗口秒；STALL_NOTIFY_MIN_INTERVAL 可覆盖
 #
+# 注意：同一份 stall.conf 里的 progress_seconds / review_seconds / qa_seconds /
+#       dev_seconds / merge_seconds / renotify_seconds 由 stall-watch.sh 读取；
+#       本脚本不读这些键，静默忽略，不影响限频。
+#
 # 行为：
 #   - 限频：窗口内只调用一次 `orca automations run <id> --json`，其余记 NOTIFY throttled 并 exit 0；
 #   - 成功：写 stall-notify.last 时间戳，stall.log 记 NOTIFY triggered ...，exit 0；

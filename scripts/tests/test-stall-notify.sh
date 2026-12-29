@@ -129,6 +129,29 @@ run_notify
 grep -q '^automations run auto-quoted-456 --json$' "$STUB_ORCA_LOG" 2>/dev/null && ok '读到带引号的 automation' || bad '读到带引号的 automation' "$(cat "$STUB_ORCA_LOG" 2>/dev/null)"
 haslog 'NOTIFY triggered automation=auto-quoted-456' '日志记 triggered'
 
+section '6. conf 含五个阈值键：notify 仍只按 min_interval 限频，行为不变'
+new_case 'conf-threshold-keys'
+cat >"$STALL_CONF" <<'CONF'
+automation=auto-test-123
+min_interval=60
+progress_seconds=123
+review_seconds=456
+qa_seconds=789
+dev_seconds=111
+merge_seconds=222
+renotify_seconds=900
+CONF
+export STALL_NOTIFY_NOW=5000 STALL_PROJECT=proj STALL_TICKET=.scratch/demo/issues/01-a.md STALL_STATUS=in-progress
+run_notify
+[ "$RC" = 0 ] && ok '退出码 0' || bad '退出码 0' "rc=$RC"
+[ "$(orcacalls)" = 1 ] && ok '首次调 orca 一次' || bad '首次调 orca 一次' "$(orcacalls)"
+haslog 'NOTIFY triggered automation=auto-test-123 project=proj' '阈值键不干扰 automation（仍 triggered）'
+export STALL_NOTIFY_NOW=5030
+run_notify
+[ "$RC" = 0 ] && ok '窗口内退出 0' || bad '窗口内退出 0' "rc=$RC"
+[ "$(orcacalls)" = 1 ] && ok '窗口内不调 orca（仍按 min_interval=60）' || bad '窗口内不调 orca' "$(orcacalls)"
+haslog 'NOTIFY throttled automation=auto-test-123 waited=30s window=60s' '阈值键不改变限频窗口（仍 window=60s）'
+
 if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
   ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'
 else

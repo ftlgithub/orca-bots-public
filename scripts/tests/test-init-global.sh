@@ -305,6 +305,36 @@ run_init --no-start
 grep -q '^min_interval=120$' "$ORCA_TICKET_WATCH_DIR/stall.conf" && ok 'min_interval=120 被保留' || bad 'min_interval=120 被保留' "$(cat "$ORCA_TICKET_WATCH_DIR/stall.conf")"
 grep -q '^automation=auto-3$' "$ORCA_TICKET_WATCH_DIR/stall.conf" && ok 'automation UUID 保持正确' || bad 'automation UUID 保持正确'
 
+new_case 'stall.conf 保留既有阈值/冷却键、用户注释与未知键'
+cat >> "$ORCA_TICKET_WATCH_DIR/stall.conf" <<'CONF'
+# 用户自定义阈值（不要覆盖）
+progress_seconds=500
+review_seconds=550
+qa_seconds=950
+dev_seconds=650
+merge_seconds=850
+renotify_seconds=1200
+some_unknown_key=keepme
+CONF
+: > "$STUB_CALLS"
+run_init --no-start
+[ "$RC" -eq 0 ] && ok '带阈值键重跑 rc=0' || bad '带阈值键重跑 rc=0' "rc=$RC"
+grep -Fq '# 用户自定义阈值（不要覆盖）' "$ORCA_TICKET_WATCH_DIR/stall.conf" && ok '保留用户注释' || bad '保留用户注释' "$(cat "$ORCA_TICKET_WATCH_DIR/stall.conf")"
+for kv in progress_seconds=500 review_seconds=550 qa_seconds=950 dev_seconds=650 merge_seconds=850 renotify_seconds=1200 some_unknown_key=keepme; do
+  if grep -Fxq "$kv" "$ORCA_TICKET_WATCH_DIR/stall.conf"; then
+    ok "保留 ${kv}"
+  else
+    bad "保留 ${kv}" "$(cat "$ORCA_TICKET_WATCH_DIR/stall.conf")"
+  fi
+done
+grep -q '^automation=auto-3$' "$ORCA_TICKET_WATCH_DIR/stall.conf" && ok '阈值键存在时 automation UUID 仍正确' || bad '阈值键存在时 automation UUID 仍正确' "$(cat "$ORCA_TICKET_WATCH_DIR/stall.conf")"
+grep -q '^min_interval=120$' "$ORCA_TICKET_WATCH_DIR/stall.conf" && ok '阈值键存在时 min_interval 仍保留' || bad '阈值键存在时 min_interval 仍保留' "$(cat "$ORCA_TICKET_WATCH_DIR/stall.conf")"
+cp "$ORCA_TICKET_WATCH_DIR/stall.conf" "$WORK/stall.thresholds.before"
+: > "$STUB_CALLS"
+run_init --no-start
+cmp -s "$ORCA_TICKET_WATCH_DIR/stall.conf" "$WORK/stall.thresholds.before" && ok '阈值键幂等：一致时不重写' || bad '阈值键幂等：一致时不重写' "$(cat "$ORCA_TICKET_WATCH_DIR/stall.conf")"
+expect_out '已一致，跳过' '阈值键一致时输出「已一致，跳过」'
+
 # ===========================================================================
 section '5. --sync 刷新已有 automation'
 new_case '--sync 更新 prompt/model/precheck'

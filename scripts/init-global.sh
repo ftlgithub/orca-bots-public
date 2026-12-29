@@ -221,7 +221,7 @@ fi
 say '4/6 停滞告警配置（~/.orca/ticket-watch/stall.conf）'
 STALL_CONF="$WT_DIR/stall.conf"
 if [ "$DRY_RUN" -eq 1 ]; then
-  note "（dry-run）会把「停滞告警 · chief」的 UUID 写入 ${STALL_CONF}（保留已有 min_interval）"
+  note "（dry-run）会把「停滞告警 · chief」的 UUID 写入 ${STALL_CONF}（保留已有 min_interval 与阈值/冷却键）"
 else
   alert_id="$(automation_id '停滞告警 · chief')"
   [ -n "$alert_id" ] || die "拿不到「停滞告警 · chief」的 UUID（automation 是否创建成功？看 orca automations list）"
@@ -231,12 +231,27 @@ else
   fi
   [ -n "$min_interval" ] || min_interval=60
   tmp="$STALL_CONF.tmp.$$"
-  {
-    printf '# 停滞告警通知：stall-watch → STALL_NOTIFY_CMD → stall-notify.sh → 本 automation\n'
-    printf 'automation=%s\n' "$alert_id"
-    printf '# 同一时间窗口内多次 STALL 只触发一次 automation（秒）\n'
-    printf 'min_interval=%s\n' "$min_interval"
-  } > "$tmp" || die "写临时文件失败：$tmp"
+  if [ -f "$STALL_CONF" ]; then
+    awk -v aid="$alert_id" -v mi="$min_interval" '
+      BEGIN { seen_a = 0; seen_m = 0 }
+      /^[[:space:]]*automation[[:space:]]*=/ { if (!seen_a) print "automation=" aid; seen_a = 1; next }
+      /^[[:space:]]*min_interval[[:space:]]*=/ { if (!seen_m) print "min_interval=" mi; seen_m = 1; next }
+      { print }
+      END {
+        if (!seen_a) print "automation=" aid
+        if (!seen_m) print "min_interval=" mi
+      }
+    ' "$STALL_CONF" > "$tmp" || die "写临时文件失败：$tmp"
+  else
+    {
+      printf '# 停滞告警通知：stall-watch → STALL_NOTIFY_CMD → stall-notify.sh → 本 automation\n'
+      printf 'automation=%s\n' "$alert_id"
+      printf '# 同一时间窗口内多次 STALL 只触发一次 automation（秒）\n'
+      printf 'min_interval=%s\n' "$min_interval"
+      printf '# 分状态阈值与冷却窗口由 stall-watch.sh 读取（秒；取消注释可覆盖默认）\n'
+      printf '# progress_seconds=600\n# review_seconds=600\n# qa_seconds=900\n# dev_seconds=600\n# merge_seconds=900\n# renotify_seconds=900\n'
+    } > "$tmp" || die "写临时文件失败：$tmp"
+  fi
   if [ -f "$STALL_CONF" ] && cmp -s "$tmp" "$STALL_CONF"; then
     rm -f "$tmp"
     note "已一致，跳过：$STALL_CONF"
