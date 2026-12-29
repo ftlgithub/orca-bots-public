@@ -36,6 +36,8 @@
 #   changes-requested 期待 dev              STALL_DEV_SECONDS      / dev_seconds（默认 600）
 #   ready-to-merge    期待 merge            STALL_MERGE_SECONDS    / merge_seconds（默认 900）
 #   ready-for-agent / hold / needs-* / done → 不巡检（由 plan/人决定）
+#   新 STALL 的判据 = idle 超该状态阈值 + 接手方缺席 + 票级冷却已过（或这是新 episode）。
+#   0 / 非整数 / 负数都不作开关：回落默认值并 WARN conf_invalid；要放宽某状态就把阈值设大。
 #
 # 状态机（每张票每轮归入一个状态）：
 #   STALL     超阈值且接手方缺席 → 写 STALL 行 + notify（受票级冷却约束）
@@ -52,6 +54,8 @@
 #                     冷却键是 (project, rel)（不含 status）。同票同状态冷却内抑制、冷却到期重报、
 #                     状态变化立即重报；PAUSED / idle 回落保留账本，只有票消失或出巡检状态清行。
 #                     账本缺失但 stall-alerts.tsv 已有同 key（升级）时按「已告过」补账本，不补通知。
+#   按票冷却是本脚本单点负责；stall-notify.sh 只有全局 min_interval，不做第二份按票状态。
+#
 # 告警行：STALL project=… ticket=… status=… idle=…s reason=… hint=…
 #
 # 环境变量：
@@ -70,8 +74,10 @@
 #                        merge_seconds / renotify_seconds，优先级 env > conf > 默认。
 #                        非法阈值（非整数/负数/0）回落默认并启动时记一条 WARN conf_invalid；
 #                        automation / min_interval / 未知键静默忽略（automation、min_interval 归 stall-notify.sh）。
-#   STALL_RENOTIFY_SECONDS 票级冷却窗口秒数（env 覆盖 conf renotify_seconds，默认 900）
-#   STALL_NOW            epoch 秒，测试/手工用（缺省 date +%s）；固定后不等待真实时间即可验证冷却
+#                        这份 conf 只属于 stall-watch / stall-notify，不是 ticket-watch.sh --config 的配置。
+#   STALL_RENOTIFY_SECONDS 票级冷却窗口秒数（env 覆盖 conf renotify_seconds，默认 900）；
+#                        0 / 非法值回落 900，不表示关闭冷却
+#   STALL_NOW            epoch 秒，仅测试/手工用（缺省 date +%s）；固定后不等待真实时间即可验证冷却
 #   SCAN_CLAIM_TTL_SECONDS 锁新鲜度 TTL（默认 720）
 set -uo pipefail
 # fd 3 = 真实 stderr：DEFER / dry-run 说明这类诊断行走 fd 3，不被「错误收编」逻辑当成 ERROR。

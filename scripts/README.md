@@ -58,8 +58,8 @@ scripts/
 | `scripts/qa-tier.sh` | QA 分档建议（`suggest` T0/T1/full）与预算计时器（`budget`，超时升档） | QA intake/execute phases、QA automation prompt | 是 | QA |
 | `scripts/notify.sh` | 通知标记与只读闸门（manual/failure pending、list/gate/clear/drop） | log/precheck、`scan-claim.sh`、Bot 通知 run prompt | 是 | notify / 通知闸门 |
 | `scripts/model-config.env` | 模型配置单一源（worker/bot/automation 期望模型） | `dispatch-once.sh`、`init-project.sh`、`runtime-health.sh --check` | 是 | 配置单一源 |
-| `scripts/stall-watch.sh` | 停滞巡检只读 watchdog：in-progress/in-review/QA/max 超阈值告警与去重；由 `init-global.sh` 拉起，全局 `watcher 守护` automation 每 3 分钟补起 | launchd/nohup、人工 `--once`；调 `STALL_NOTIFY_CMD` | 是 | stall |
-| `scripts/stall-notify.sh` | 停滞告警通知出口：限频调用 `orca automations run <id>` 并记日志/last | `stall-watch.sh`（`STALL_NOTIFY_CMD`） | 是 | stall |
+| `scripts/stall-watch.sh` | 停滞巡检只读 watchdog：分状态阈值（600/600/900/600/900，`stall.conf`/env 覆盖）+ 票级 900s 冷却（唯一主人，账本 `stall-cooldown.tsv`）+ `STALL`/`DEFER`/`PAUSED`/`RECOVERED` 状态机 + 卫生（idle 钳制、注册表校验、自身错误落 `stall.log`）；由 `init-global.sh` 拉起，全局 `watcher 守护` automation 每 3 分钟补起 | launchd/nohup、人工 `--once`；调 `STALL_NOTIFY_CMD` | 是 | stall |
+| `scripts/stall-notify.sh` | 停滞告警通知出口：只有全局 `min_interval` 限频，调 `orca automations run <id>` 并记日志/last；按票冷却与阈值键归 `stall-watch.sh`（本脚本静默忽略） | `stall-watch.sh`（`STALL_NOTIFY_CMD`） | 是 | stall |
 | `scripts/shadow-watch.sh` | S3 灰度 shadow 采样器：跑门禁 A 追加 `shadow.jsonl` | hourly precheck / 人工 | 是 | shadow / effective |
 | `scripts/gate-a-shadow.sh` | S3 门禁 A shadow 对比：ref 基线 vs 线上 automation/transfer/write，写 switch-log | `shadow-watch.sh`、人工 | 否 | shadow / effective |
 | `scripts/runtime-health.sh` | 每日运行时健康检查 + `--check` 模型单一源比对 | automation / 人工 | 是 | ops |
@@ -106,8 +106,8 @@ scripts/
 | `scripts/tests/test-report-check.sh` | `report-classify.sh` + `report-check.sh` 自检：字段/分类/route/prompt 静态断言 | `test-all.sh` / 人工 | 否 | dev / report |
 | `scripts/tests/test-qa-tier.sh` | `qa-tier.sh` 自检：分档边界/测试文件排除/敏感面/票面 iid/视觉 CI/full/输入格式/budget 日志 | `test-all.sh` / 人工 | 否 | QA |
 | `scripts/tests/test-runtime-ops.sh` | runtime 运维自检：health/rollback/sync-runtime 清单/models-check/init watcher | `test-all.sh` / 人工 | 否 | ops |
-| `scripts/tests/test-stall-watch.sh` | `stall-watch.sh` 自检：告警阈值/活 worker/QA 锁/去重/只读/notify 一次/超时隔离 | `test-all.sh` / 人工 | 否 | stall |
-| `scripts/tests/test-stall-notify.sh` | `stall-notify.sh` 自检：限频/失败日志/缺配置/配置解析/隔离 | `test-all.sh` / 人工 | 否 | stall |
+| `scripts/tests/test-stall-watch.sh` | `stall-watch.sh` 自检：分状态阈值与 conf/env 优先级、票级冷却、STALL/DEFER/PAUSED/RECOVERED 状态机、升级兼容、只读、notify 一次/超时、隔离、卫生（idle 钳制/注册表/错误落日志） | `test-all.sh` / 人工 | 否 | stall |
+| `scripts/tests/test-stall-notify.sh` | `stall-notify.sh` 自检：全局 min_interval 限频、失败日志、缺配置、配置解析、阈值键忽略、state 隔离 | `test-all.sh` / 人工 | 否 | stall |
 | `scripts/tests/test-var-braces.sh` | 防回归 lint：`$var` 后紧贴非 ASCII 必须写 `${var}` | `test-all.sh` / 人工 | 否 | 全仓 lint |
 
 > 说明：`scripts/tests/test-scripts-index.sh` 会校验上表覆盖 `scripts/` 根每个文件（除 `README.md`）、`scripts/tests/` 每个文件，并校验表中每个 `` `scripts/...` `` 路径真实存在；新增脚本必须同步本 README。
