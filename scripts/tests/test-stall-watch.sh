@@ -99,7 +99,7 @@ SH
   case "$STALL_COOLDOWN_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_COOLDOWN_FILE 不在临时目录：$STALL_COOLDOWN_FILE" >&2; exit 2 ;; esac
   export STUB_NOTIFY_LOG="$d/notify-calls.log"
   export STALL_PROGRESS_SECONDS=60 STALL_REVIEW_SECONDS=60 STALL_QA_SECONDS=60 STALL_DEV_SECONDS=60 STALL_MERGE_SECONDS=60
-  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STUB_AUTOMATIONS_FAIL STUB_AUTOMATIONS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS STALL_CONF
+  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STUB_AUTOMATIONS_FAIL STUB_AUTOMATIONS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS STALL_CONF STALL_LOCK_DIR
   printf '\n--- %s ---\n' "$CASE"
 }
 
@@ -159,6 +159,28 @@ alerts_field() { # <ticket-name> -> first epoch（无则空）
 }
 alerts_has_ticket() { [ -n "$(alerts_field "$1")" ]; }
 stall_count() { local n; n="$(grep -c 'STALL project=' "$STALL_LOG" 2>/dev/null || true)"; printf '%s' "${n:-0}"; }
+
+# ---- 单实例守卫（票 05）辅助 ----
+log_lines() { if [ -f "$STALL_LOG" ]; then wc -l <"$STALL_LOG" | tr -d ' '; else printf 0; fi; }
+notify_calls() {
+  local n
+  n="$(grep -c '^call' "$STUB_NOTIFY_LOG" 2>/dev/null || true)"
+  printf '%s' "${n:-0}"
+}
+# 手搓锁（模拟「另一个实例正在持锁」）：pid 写什么就是什么。
+lock_hold() { # <pid> [started]
+  mkdir -p "$S/.stall-watch.lock"
+  printf '%s\n' "$1" >"$S/.stall-watch.lock/pid"
+  printf '%s\n' "${2:-$(date +%s)}" >"$S/.stall-watch.lock/started"
+}
+# 取一个确定已退出的 PID（用作残锁里的死者）。
+dead_pid() {
+  local p
+  ( exit 0 ) &
+  p=$!
+  wait "$p" 2>/dev/null
+  printf '%s' "$p"
+}
 
 printf 'stall-watch.sh 自检\n'
 
@@ -695,6 +717,114 @@ rm -f "$STALL_COOLDOWN_FILE"
 run_at $((T + 60))
 [ "$(grep -c '01-a.md' "$STALL_ALERTS_FILE" 2>/dev/null)" = 1 ] && ok '账本缺失且 reason 变化仍只有 1 条 key' || bad '账本缺失且 reason 变化仍只有 1 条 key' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
 grep -q '未启用' "$STALL_ALERTS_FILE" 2>/dev/null && ok '账本缺失时 key 也更新为带未启用' || bad '账本缺失时 key 也更新为带未启用' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+
+# ---- 单实例守卫（票 05） ----
+section '41. 单实例守卫：并发双 --once 只有一个真跑（1 行 STALL、notify 1 次，另一个 rc=2）'
+new_case 'single-instance-concurrent'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a in-progress
+O1="$WORK/$CASE/out1"
+O2="$WORK/$CASE/out2"
+bash "$STALL" --once --project "$P" >"$O1" 2>&1 &
+C1=$!
+bash "$STALL" --once --project "$P" >"$O2" 2>&1 &
+C2=$!
+wait "$C1"
+R1=$?
+wait "$C2"
+R2=$?
+OUT="$(cat "$O1" "$O2")"
+if { [ "$R1" = 0 ] && [ "$R2" = 2 ]; } || { [ "$R1" = 2 ] && [ "$R2" = 0 ]; }; then
+  ok '一个真跑（rc=0）、另一个启动即退（rc=2）'
+else
+  bad '一个真跑（rc=0）、另一个启动即退（rc=2）' "rc=$R1/$R2"
+fi
+has 'stall-watch: another instance holds ' '落选实例 stderr 指认持锁'
+[ "$(stall_count)" = 1 ] && ok '并发双实例只写 1 行 STALL' || bad '并发双实例只写 1 行 STALL' "$(stall_count)"
+[ "$(notify_calls)" = 1 ] && ok '并发双实例只 notify 1 次' || bad '并发双实例只 notify 1 次' "$(notify_calls)"
+[ ! -d "$S/.stall-watch.lock" ] && ok '跑完释放锁目录' || bad '跑完释放锁目录' "$(ls -A "$S/.stall-watch.lock" 2>/dev/null)"
+
+section '42. 持锁（PID 仍活、锁目录 mtime 很旧）：第二实例 rc=2、stall.log 与 state 零新增'
+new_case 'single-instance-held'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a in-progress
+lock_hold "$$"
+set_mtime "$S/.stall-watch.lock" 0
+BEFORE_LOG="$(log_lines)"
+run_once
+[ "$RC" = 2 ] && ok '第二实例退出码 2' || bad '第二实例退出码 2' "rc=$RC"
+has "stall-watch: another instance holds $S/.stall-watch.lock (pid=$$)" 'stderr 一行指认锁路径与 PID'
+[ "$(log_lines)" = "$BEFORE_LOG" ] && ok 'stall.log 零新增' || bad 'stall.log 零新增' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+[ ! -f "$STALL_ALERTS_FILE" ] && ok '不写 stall-alerts.tsv' || bad '不写 stall-alerts.tsv' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+[ ! -f "$STALL_COOLDOWN_FILE" ] && ok '不写 stall-cooldown.tsv' || bad '不写 stall-cooldown.tsv' "$(cat "$STALL_COOLDOWN_FILE" 2>/dev/null)"
+[ "$(notify_calls)" = 0 ] && ok '不调 notify' || bad '不调 notify' "$(cat "$STUB_NOTIFY_LOG" 2>/dev/null)"
+hasnt 'STALL project=' '不产出 STALL'
+[ -f "$S/.stall-watch.lock/pid" ] && ok '失败实例不删别人的锁' || bad '失败实例不删别人的锁'
+
+section '43. 残锁（PID 已死）：WARN stale_lock 后接管，巡检继续'
+new_case 'single-instance-stale'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a in-progress
+DP="$(dead_pid)"
+lock_hold "$DP" 0
+run_once
+[ "$RC" = 0 ] && ok '接管后正常退出 0' || bad '接管后正常退出 0' "rc=$RC"
+grep -q "WARN stale_lock lock=$S/.stall-watch.lock pid=$DP" "$STALL_LOG" 2>/dev/null \
+  && ok 'stall.log 记 WARN stale_lock' || bad 'stall.log 记 WARN stale_lock' "$(grep stale_lock "$STALL_LOG" 2>/dev/null)"
+[ "$(stall_count)" = 1 ] && ok '残锁不挡巡检（STALL 照常）' || bad '残锁不挡巡检（STALL 照常）' "$(stall_count)"
+[ ! -d "$S/.stall-watch.lock" ] && ok '跑完释放接管来的锁' || bad '跑完释放接管来的锁' "$(ls -A "$S/.stall-watch.lock" 2>/dev/null)"
+
+section '44. --dry-run 同样受锁约束（持锁时 rc=2、不产出判定）'
+new_case 'single-instance-dry-run'
+ticket 01-a in-progress
+lock_hold "$$"
+run_once --dry-run
+[ "$RC" = 2 ] && ok '--dry-run 在持锁时退出码 2' || bad '--dry-run 在持锁时退出码 2' "rc=$RC"
+has 'another instance holds' 'stderr 指认持锁'
+hasnt 'STALL project=' '不产出 STALL'
+[ ! -f "$STALL_ALERTS_FILE" ] && ok '--dry-run 不写 alerts' || bad '--dry-run 不写 alerts'
+
+section '45. 锁不可读（PID 解析失败）：fail-open 照常巡检 + WARN lock_unavailable'
+new_case 'single-instance-unreadable'
+ticket 01-a in-progress
+mkdir -p "$S/.stall-watch.lock"
+printf 'garbage\n' >"$S/.stall-watch.lock/pid"
+run_once
+[ "$RC" = 0 ] && ok '锁不可读不挡巡检（rc=0）' || bad '锁不可读不挡巡检（rc=0）' "rc=$RC"
+grep -q 'WARN lock_unavailable' "$STALL_LOG" 2>/dev/null \
+  && ok 'stall.log 记 WARN lock_unavailable' || bad 'stall.log 记 WARN lock_unavailable' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+[ "$(stall_count)" = 1 ] && ok '照常写 STALL（不静默）' || bad '照常写 STALL（不静默）' "$(stall_count)"
+
+section '46. STALL_LOCK_DIR 可覆盖：锁落在指定目录、跑完释放'
+new_case 'single-instance-lock-dir'
+export STALL_LOCK_DIR="$WORK/$CASE/mylock"
+ticket 01-a in-progress
+mkdir -p "$STALL_LOCK_DIR"
+printf '%s\n' "$$" >"$STALL_LOCK_DIR/pid"
+run_once
+[ "$RC" = 2 ] && ok '自定义锁目录同样拦第二实例' || bad '自定义锁目录同样拦第二实例' "rc=$RC"
+has "another instance holds $STALL_LOCK_DIR (pid=$$)" 'stderr 指认自定义锁路径'
+rm -rf "$STALL_LOCK_DIR"
+run_once
+[ "$RC" = 0 ] && ok '锁释放后正常跑（rc=0）' || bad '锁释放后正常跑（rc=0）' "rc=$RC"
+[ ! -d "$STALL_LOCK_DIR" ] && ok '跑完释放自定义锁目录' || bad '跑完释放自定义锁目录' "$(ls -A "$STALL_LOCK_DIR" 2>/dev/null)"
+[ ! -d "$S/.stall-watch.lock" ] && ok '默认锁位置未被使用' || bad '默认锁位置未被使用'
+
+section '47. 常驻实例：启动即持锁，SIGTERM 退出释放'
+new_case 'single-instance-daemon-exit'
+ticket 01-a in-progress
+bash "$STALL" --project "$P" --interval 1 >"$WORK/$CASE/daemon.out" 2>&1 &
+DPID=$!
+i=0
+while [ "$i" -lt 50 ] && [ ! -f "$S/.stall-watch.lock/pid" ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+[ "$(cat "$S/.stall-watch.lock/pid" 2>/dev/null)" = "$DPID" ] \
+  && ok '常驻启动后锁里 pid = 自身' || bad '常驻启动后锁里 pid = 自身' "$(cat "$S/.stall-watch.lock/pid" 2>/dev/null) vs $DPID"
+kill -TERM "$DPID" 2>/dev/null
+wait "$DPID" 2>/dev/null
+[ ! -d "$S/.stall-watch.lock" ] && ok 'SIGTERM 后释放锁' || bad 'SIGTERM 后释放锁' "$(ls -A "$S/.stall-watch.lock" 2>/dev/null)"
 
 if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
   ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'

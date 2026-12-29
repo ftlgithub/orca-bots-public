@@ -79,6 +79,13 @@
 #                        0 / 非法值回落 900，不表示关闭冷却
 #   STALL_NOW            epoch 秒，仅测试/手工用（缺省 date +%s）；固定后不等待真实时间即可验证冷却
 #   SCAN_CLAIM_TTL_SECONDS 锁新鲜度 TTL（默认 720）
+#   STALL_LOCK_DIR       单实例锁目录（默认 $STALL_STATE_DIR/.stall-watch.lock）：同一 state dir
+#                        同一时刻只允许一个实例写 state / notify，第二个实例（含 --dry-run）
+#                        启动即退出，stderr 一行 `stall-watch: another instance holds <lock> (pid=N)`，
+#                        --once 退出码 2；PID 仍活时一律按占锁处理（不看锁目录 mtime）。
+#                        持锁进程已死 → WARN stale_lock 后接管，巡检继续；锁不可读 / 不可建 /
+#                        PID 解析失败 → WARN lock_unavailable 后照常巡检（fail-open）。
+#                        --dry-run 同样受锁约束；EXIT / INT / TERM 释放锁，SIGKILL 残锁走接管。
 set -uo pipefail
 # fd 3 = 真实 stderr：DEFER / dry-run 说明这类诊断行走 fd 3，不被「错误收编」逻辑当成 ERROR。
 exec 3>&2
@@ -130,6 +137,73 @@ log_line() {
   printf '%s\n' "$line"
   if [ "$DRY" -eq 0 ]; then mkdir -p "$(dirname "$LOG")"; printf '%s\n' "$line" >>"$LOG"; fi
 }
+
+# ---- 单实例守卫：同一 state dir 同一时刻只允许一个实例 ----
+# mkdir 原子创建，不用 flock（macOS 无该命令）；macOS / Linux 语义一致。
+# 取不到锁：stderr 指认持锁 PID 后退出，不写 state、不 notify、不忙等重试。
+# 持锁进程已死：WARN stale_lock 后接管；锁不可读 / 不可建 / PID 解析失败：WARN 后照常巡检。
+LOCK_DIR="${STALL_LOCK_DIR:-$STATE_ROOT/.stall-watch.lock}"
+LOCK_STATUS=held
+LOCK_HELD=0
+LOCK_OWNER_PID=""
+LOCK_REASON=""
+
+lock_read_pid() { cat "$LOCK_DIR/pid" 2>/dev/null || true; }
+
+lock_take() {
+  mkdir -p "$STATE_ROOT" 2>/dev/null || true
+  mkdir "$LOCK_DIR" 2>/dev/null || return 1
+  printf '%s\n' "$$" >"$LOCK_DIR/pid" 2>/dev/null || true
+  printf '%s\n' "$(now)" >"$LOCK_DIR/started" 2>/dev/null || true
+  LOCK_HELD=1
+  LOCK_STATUS=held
+  return 0
+}
+
+# mkdir 与写 pid 之间有极短窗口：竞争者先等持锁方把 pid 落盘，再判断。
+lock_acquire() {
+  local pid i
+  lock_take && return 0
+  pid=""
+  i=0
+  while [ "$i" -lt 10 ]; do
+    pid="$(lock_read_pid)"
+    case "$pid" in
+      '' | *[!0-9]*) i=$((i + 1)); sleep 0.05 ;;
+      *) break ;;
+    esac
+  done
+  case "$pid" in
+    '' | *[!0-9]*) LOCK_STATUS=unavailable; LOCK_REASON=pid_unreadable; return 2 ;;
+  esac
+  if kill -0 "$pid" 2>/dev/null; then
+    LOCK_OWNER_PID="$pid"
+    LOCK_STATUS=busy
+    return 1
+  fi
+  log_line "WARN stale_lock lock=$LOCK_DIR pid=$pid"
+  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  lock_take && return 0
+  LOCK_STATUS=unavailable
+  LOCK_REASON=takeover_failed
+  return 2
+}
+
+lock_release() {
+  [ "$LOCK_HELD" -eq 1 ] || return 0
+  if [ "$(lock_read_pid)" = "$$" ]; then rm -rf "$LOCK_DIR" 2>/dev/null || true; fi
+  LOCK_HELD=0
+}
+
+lock_acquire
+case "$LOCK_STATUS" in
+  busy)
+    printf 'stall-watch: another instance holds %s (pid=%s)\n' "$LOCK_DIR" "$LOCK_OWNER_PID" >&2
+    exit 2
+    ;;
+  unavailable) log_line "WARN lock_unavailable lock=$LOCK_DIR reason=$LOCK_REASON" ;;
+esac
+trap lock_release EXIT
 
 # ---- 分状态阈值（env > stall.conf > 默认；非法值回落默认并 WARN 一次） ----
 CONF="${STALL_CONF:-$STATE_ROOT/stall.conf}"
