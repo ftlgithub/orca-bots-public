@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 停滞巡检（只读 watchdog，item 74）：发现「票停在一个状态，但本该接手的人/worker 不在动」。
 #
-# 只读：不写票、不 claim/release、不碰 ~/.orca/scan-locks，只写自己的日志与去重状态。
+# 只读：不写票、不 claim/release、不碰 ~/.orca/scan-locks，只写自己的日志与状态文件。
 # 不调模型。拿不到 CLI 结果时降级为只看 mtime，不误报 flood、不崩。
 #
 # 用法：
@@ -18,19 +18,36 @@
 #   ready-to-merge  期待 merge                 STALL_MERGE_SECONDS（默认 300）
 #   ready-for-agent / hold / needs-* / done → 不巡检（由 plan/人决定）
 #
-# 去重：同一 (项目,票,状态,原因) 只告警一次（记首次时间）；状态变化或恢复后清记录。
+# 状态机（每张票每轮归入一个状态）：
+#   STALL     超阈值且接手方缺席 → 写 STALL 行 + notify（受票级冷却约束）
+#   DEFER     同票同状态在冷却期内复发 → 不写 STALL、不 notify，stderr 一行诊断
+#   PAUSED    超阈值但接手方在场（活 worker / 新鲜锁）→ 只在从 STALL/DEFER 进入时写一次，
+#             删 stall-alerts 的 key，保留冷却账本（first_seen / last_notify 不变）
+#   RECOVERED idle 回落 / 票文件消失 / 状态变成不巡检 → 写 RECOVERED，删 key；
+#             idle 回落保留冷却账本，票消失与出巡检状态删账本行
+#
+# 去重：
+#   stall-alerts.tsv  两列 key<TAB>first_epoch，key = project|rel|status|reason；
+#                     首列是该 episode 首次告警时间（格式与语义未变）。
+#   stall-cooldown.tsv 票级冷却账本，列 project<TAB>rel<TAB>status<TAB>first_seen<TAB>last_notify<TAB>last_idle；
+#                     冷却键是 (project, rel)（不含 status）。同票同状态冷却内抑制、冷却到期重报、
+#                     状态变化立即重报；PAUSED / idle 回落保留账本，只有票消失或出巡检状态清行。
+#                     账本缺失但 stall-alerts.tsv 已有同 key（升级）时按「已告过」补账本，不补通知。
 # 告警行：STALL project=… ticket=… status=… idle=…s reason=… hint=…
 #
 # 环境变量：
 #   ORCA_CLI / SCAN_CLAIM_DIR / ORCA_BOT_PROJECTS / STALL_STATE_DIR / STALL_LOG
-#   STALL_NOTIFY_CMD     可选：新 STALL（首次去重 key）时调用的命令（bash -c，不含模型；默认无）。
+#   STALL_NOTIFY_CMD     可选：新 STALL 时调用的命令（bash -c，不含模型；默认无）。
 #                        通过环境变量传上下文：STALL_PROJECT STALL_TICKET STALL_STATUS
 #                        STALL_IDLE STALL_REASON STALL_HINT STALL_STATE_DIR STALL_LOG STALL_ALERTS_FILE。
-#                        同一 key 重复 tick / RECOVERED 不调用；失败/超时只在 stall.log
+#                        DEFER / PAUSED / RECOVERED 不调用；失败/超时只在 stall.log
 #                        记一行 NOTIFY fail（不崩、不循环重试）。
 #   STALL_NOTIFY_TIMEOUT notify 命令超时秒数（默认 20）
 #   STALL_ALERTS_FILE    去重状态文件（默认 $STALL_STATE_DIR/stall-alerts.tsv）；
 #                        测试/e2e 应指向临时路径，别写生产 state
+#   STALL_COOLDOWN_FILE  冷却账本（默认 $STALL_STATE_DIR/stall-cooldown.tsv）
+#   STALL_RENOTIFY_SECONDS 票级冷却窗口秒数（默认 900；非数字/负数回落 900）
+#   STALL_NOW            epoch 秒，测试/手工用（缺省 date +%s）；固定后不等待真实时间即可验证冷却
 #   SCAN_CLAIM_TTL_SECONDS 锁新鲜度 TTL（默认 720）
 set -uo pipefail
 
@@ -40,6 +57,9 @@ LOCK_ROOT="${SCAN_CLAIM_DIR:-$HOME/.orca/scan-locks}"
 STATE_ROOT="${STALL_STATE_DIR:-$HOME/.orca/ticket-watch}"
 LOG="${STALL_LOG:-$STATE_ROOT/stall.log}"
 ALERTS_FILE="${STALL_ALERTS_FILE:-$STATE_ROOT/stall-alerts.tsv}"
+COOLDOWN_FILE="${STALL_COOLDOWN_FILE:-$STATE_ROOT/stall-cooldown.tsv}"
+NOW_OVERRIDE="${STALL_NOW:-}"
+case "$NOW_OVERRIDE" in '' | *[!0-9]*) NOW_OVERRIDE="" ;; esac
 INTERVAL=60
 ONCE=0
 DRY=0
@@ -52,7 +72,12 @@ while [ $# -gt 0 ]; do
     --interval) INTERVAL="${2:-60}"; shift ;;
     --project) PROJECTS+=("${2:-}"); shift ;;
     --registry) REGISTRY="${2:-}"; shift ;;
-    --state-dir) STATE_ROOT="${2:-}"; ALERTS_FILE="$STATE_ROOT/stall-alerts.tsv"; shift ;;
+    --state-dir)
+      STATE_ROOT="${2:-}"
+      ALERTS_FILE="$STATE_ROOT/stall-alerts.tsv"
+      COOLDOWN_FILE="$STATE_ROOT/stall-cooldown.tsv"
+      shift
+      ;;
     --log) LOG="${2:-}"; shift ;;
     -h | --help) awk 'NR>1 { if ($0 ~ /^#/) { sub(/^# ?/, ""); print } else exit }' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
@@ -68,8 +93,11 @@ TH_DEV="${STALL_DEV_SECONDS:-300}"
 TH_MERGE="${STALL_MERGE_SECONDS:-300}"
 NOTIFY_TIMEOUT="${STALL_NOTIFY_TIMEOUT:-20}"
 case "$NOTIFY_TIMEOUT" in '' | *[!0-9]*) NOTIFY_TIMEOUT=20 ;; esac
+RENOTIFY="${STALL_RENOTIFY_SECONDS:-900}"
+case "$RENOTIFY" in '' | *[!0-9]*) RENOTIFY=900 ;; esac
 
-now() { date +%s; }
+# 所有「现在」的唯一来源：STALL_NOW 固定后整轮时间一致，测试/手工可跳过冷却。
+now() { printf '%s' "${NOW_OVERRIDE:-$(date +%s)}"; }
 log_line() {
   local line
   line="$(date '+%Y-%m-%d %H:%M:%S') $*"
@@ -131,7 +159,65 @@ bot_active() { # <project> <bot>
 # 票号（文件名的数字前缀）。
 ticket_num() { basename "$1" | sed -n 's/^\([0-9][0-9]*\).*/\1/p'; }
 
-# 新 STALL 通知：只在新 key 首次出现时调用一次；失败/超时只记日志。
+# ---- 冷却账本（stall-cooldown.tsv；票级键 = project + rel） ----
+# 载入并校验：每行 6 列、后 3 列是数字；非法行跳过并记一次 WARN。
+cool_load() {
+  : >"$COOL_WORK"
+  [ -f "$COOLDOWN_FILE" ] || return 0
+  local bad
+  bad="$(awk -F'\t' 'NF!=6 || $4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/ {c++} END{print c+0}' "$COOLDOWN_FILE")"
+  case "$bad" in '' | *[!0-9]*) bad=0 ;; esac
+  [ "$bad" -gt 0 ] && log_line "WARN cooldown_row_invalid file=$COOLDOWN_FILE rows=$bad"
+  awk -F'\t' 'NF==6 && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/' "$COOLDOWN_FILE" >"$COOL_WORK"
+}
+
+# 该票的账本行（status<TAB>first_seen<TAB>last_notify<TAB>last_idle），无则空。
+cool_get() {
+  awk -F'\t' -v p="$1" -v r="$2" '$1==p && $2==r {print $3"\t"$4"\t"$5"\t"$6; exit}' "$COOL_WORK"
+}
+
+# 覆盖写一行（保留其他票），原子替换工作文件。
+cool_set() { # <project> <rel> <status> <first_seen> <last_notify> <last_idle>
+  local tmp="$COOL_WORK.tmp"
+  awk -F'\t' -v p="$1" -v r="$2" -v s="$3" -v f="$4" -v n="$5" -v i="$6" '
+    BEGIN { OFS="\t" }
+    !($1==p && $2==r) { print }
+    END { print p, r, s, f, n, i }
+  ' "$COOL_WORK" >"$tmp" && mv "$tmp" "$COOL_WORK"
+}
+
+# 删该票账本行（票消失 / 出巡检状态）。
+cool_del() { # <project> <rel>
+  local tmp="$COOL_WORK.tmp"
+  awk -F'\t' -v p="$1" -v r="$2" '!($1==p && $2==r)' "$COOL_WORK" >"$tmp" && mv "$tmp" "$COOL_WORK"
+}
+
+# ---- stall-alerts.tsv（episode 首次告警时间；格式与语义未变） ----
+alerts_first() { awk -F'\t' -v k="$1" '$1==k {print $2; exit}' "$ALERTS_FILE" 2>/dev/null || true; }
+
+# 保证某 key 在 alerts 里；已存在则不重复写（first 保持原值）。
+alerts_ensure() { # <key> <first>
+  [ "$DRY" -eq 0 ] || return 0
+  [ -f "$ALERTS_FILE" ] || { mkdir -p "$(dirname "$ALERTS_FILE")" 2>/dev/null || true; : >"$ALERTS_FILE"; }
+  if awk -F'\t' -v k="$1" '$1==k {found=1} END {exit !found}' "$ALERTS_FILE"; then return 0; fi
+  printf '%s\t%s\n' "$1" "$2" >>"$ALERTS_FILE"
+}
+
+# 本票在 alerts 里的所有 key（key 首两段 = project|rel）。
+alerts_keys_ticket() { # <project> <rel>
+  awk -F'\t' -v p="$1" -v r="$2" '{split($1,a,"|"); if (a[1]==p && a[2]==r) print $1}' "$ALERTS_FILE" 2>/dev/null
+}
+
+# 删本票在 alerts 里的所有 key（状态变化 / PAUSED / RECOVERED）。
+alerts_del_ticket() { # <project> <rel>
+  [ "$DRY" -eq 0 ] || return 0
+  [ -f "$ALERTS_FILE" ] || return 0
+  local tmp="$ALERTS_FILE.tmp"
+  awk -F'\t' -v p="$1" -v r="$2" '{split($1,a,"|"); if (!(a[1]==p && a[2]==r)) print}' "$ALERTS_FILE" >"$tmp" \
+    && mv "$tmp" "$ALERTS_FILE"
+}
+
+# 新 STALL 通知：只在真正写 STALL 行时调用一次；失败/超时只记日志。
 notify_stall() { # <project> <ticket> <status> <idle> <reason> <hint>
   local project="$1" ticket="$2" status="$3" idle="$4" reason="$5" hint="$6" rc=0
   [ -n "${STALL_NOTIFY_CMD:-}" ] || return 0
@@ -166,78 +252,189 @@ NOTIFY_PY
   return 0
 }
 
-# 主巡检：打印/记录告警；维护去重状态。返回本轮新告警数。
+# 处理一张「已超过阈值」的票：PAUSED / STALL / DEFER 三选一。
+# 全局：NEW_ALERTS 累加告警数；COOL_WORK / ALERTS_FILE 承载状态。
+handle_watched_ticket() { # <project> <pname> <rel> <status> <age> <handoff> <reason> <want> <now>
+  local project="$1" pname="$2" rel="$3" st="$4" age="$5" handoff="$6" reason="$7" want="$8" at="$9"
+  local key row lstatus lfirst llast first
+  key="$project|$rel|$st|$reason"
+  if [ "$handoff" -eq 1 ]; then
+    # 接手方在场：只从 STALL/DEFER（alerts 仍有 key）进入时写一次 PAUSED。
+    if [ -n "$(alerts_keys_ticket "$project" "$rel")" ]; then
+      log_line "PAUSED project=$pname ticket=$rel status=$st reason=$reason"
+      alerts_del_ticket "$project" "$rel"
+    fi
+    return 0
+  fi
+  row="$(cool_get "$project" "$rel")"
+  if [ -z "$row" ]; then
+    # 升级兼容：账本缺失但 alerts 已有同 key → 按「已告过」补账本，不补通知。
+    first="$(alerts_first "$key")"
+    if [ -n "$first" ]; then
+      cool_set "$project" "$rel" "$st" "$first" "$first" "$age"
+      return 0
+    fi
+    log_line "STALL project=$pname ticket=$rel status=$st idle=${age}s reason=$reason hint=唤醒 ${want} 或收口"
+    alerts_ensure "$key" "$at"
+    cool_set "$project" "$rel" "$st" "$at" "$at" "$age"
+    notify_stall "$pname" "$rel" "$st" "$age" "$reason" "唤醒 ${want} 或收口"
+    NEW_ALERTS=$((NEW_ALERTS + 1))
+    return 0
+  fi
+  lstatus="${row%%$'\t'*}"
+  row="${row#*$'\t'}"
+  lfirst="${row%%$'\t'*}"
+  row="${row#*$'\t'}"
+  llast="${row%%$'\t'*}"
+  if [ "$lstatus" != "$st" ]; then
+    # 状态变化是本轮新 episode：立即告警，first_seen / last_notify 一起前移。
+    log_line "STALL project=$pname ticket=$rel status=$st idle=${age}s reason=$reason hint=唤醒 ${want} 或收口"
+    alerts_del_ticket "$project" "$rel"
+    alerts_ensure "$key" "$at"
+    cool_set "$project" "$rel" "$st" "$at" "$at" "$age"
+    notify_stall "$pname" "$rel" "$st" "$age" "$reason" "唤醒 ${want} 或收口"
+    NEW_ALERTS=$((NEW_ALERTS + 1))
+    return 0
+  fi
+  case "$llast" in '' | *[!0-9]*) llast=0 ;; esac
+  if [ $((at - llast)) -ge "$RENOTIFY" ]; then
+    # 冷却到期：重报一次，first_seen 不变。
+    log_line "STALL project=$pname ticket=$rel status=$st idle=${age}s reason=$reason hint=唤醒 ${want} 或收口"
+    alerts_ensure "$key" "$lfirst"
+    cool_set "$project" "$rel" "$st" "$lfirst" "$at" "$age"
+    notify_stall "$pname" "$rel" "$st" "$age" "$reason" "唤醒 ${want} 或收口"
+    NEW_ALERTS=$((NEW_ALERTS + 1))
+    return 0
+  fi
+  # 同票同状态、冷却内：只更新观测，不写 STALL、不 notify，诊断走 stderr。
+  printf 'DEFER project=%s ticket=%s status=%s waited=%ss cooldown=%ss\n' \
+    "$pname" "$rel" "$st" $((at - llast)) "$RENOTIFY" >&2
+  alerts_ensure "$key" "$lfirst"
+  cool_set "$project" "$rel" "$st" "$lfirst" "$llast" "$age"
+  return 0
+}
+
+# 记一行 RECOVERED、删本票 alerts key；mode=del 时同时清账本行。
+recover_ticket() { # <project> <pname> <rel> <keep|del> [fallback_status]
+  local project="$1" rel="$3" mode="$4" fb="${5:-unknown}" keys k
+  keys="$(alerts_keys_ticket "$project" "$rel")"
+  if [ -n "$keys" ]; then
+    while IFS= read -r k; do
+      [ -n "$k" ] || continue
+      log_line "RECOVERED ${k}"
+    done <<<"$keys"
+  else
+    log_line "RECOVERED ${project}|${rel}|${fb}|reason=recovered"
+  fi
+  alerts_del_ticket "$project" "$rel"
+  [ "$mode" = del ] && cool_del "$project" "$rel"
+  return 0
+}
+
+# 主巡检：每张票每轮归入 STALL / DEFER / PAUSED / RECOVERED。返回本轮新告警数。
 scan_once() {
-  local workers_ok=1 workers_file current_file key first now project f rel st age th bot want reason idle
-  local pname wtnum
-  local new_alerts=0
+  local workers_ok=1 workers_file obs_file present_file cand_file cool_dir
+  local NOW pname project f rel st age handoff reason want th wtnum
+  local cproject crel cpname obs ostatus oage oth
   workers_file="$(mktemp "${TMPDIR:-/tmp}/stall-workers.XXXXXX")"
+  obs_file="$(mktemp "${TMPDIR:-/tmp}/stall-obs.XXXXXX")"
+  present_file="$(mktemp "${TMPDIR:-/tmp}/stall-present.XXXXXX")"
+  cand_file="$(mktemp "${TMPDIR:-/tmp}/stall-cand.XXXXXX")"
+  cool_dir="$(dirname "$COOLDOWN_FILE")"
+  mkdir -p "$cool_dir" 2>/dev/null || true
+  COOL_WORK="$(mktemp "$cool_dir/.stall-cooldown.XXXXXX" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/stall-cooldown.XXXXXX")"
   if workers_snapshot >"$workers_file"; then workers_ok=1; else workers_ok=0; fi
-  current_file="$(mktemp "${TMPDIR:-/tmp}/stall-current.XXXXXX")"
+  cool_load
+  NOW="$(now)"
+  NEW_ALERTS=0
 
   while IFS= read -r project; do
     [ -n "$project" ] || continue
     pname="$(basename "$project")"
     shopt -s nullglob
     for f in "$project"/.scratch/*/issues/*.md; do
-      st="$(grep -m1 -E '^\*\*Status:\*\*' "$f" 2>/dev/null | sed -E 's/^\*\*Status:\*\*[[:space:]]*//; s/[[:space:]]*$//')"
-      [ -n "$st" ] || continue
-      case "$st" in
-        in-progress) th="$TH_PROGRESS"; want="dev worker" ;;
-        in-review) th="$TH_REVIEW"; want="review 会话" ;;
-        review-approved) th="$TH_QA"; want="QA 会话" ;;
-        changes-requested) th="$TH_DEV"; want="dev 会话" ;;
-        ready-to-merge) th="$TH_MERGE"; want="merge 会话" ;;
-        *) continue ;;
-      esac
-      now="$(now)"
-      age=$(( now - $(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo "$now") ))
-      [ "$age" -ge "$th" ] || continue
       rel="${f#"$project"/}"
+      st="$(grep -m1 -E '^\*\*Status:\*\*' "$f" 2>/dev/null | sed -E 's/^\*\*Status:\*\*[[:space:]]*//; s/[[:space:]]*$//')"
+      age=$(( NOW - $(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo "$NOW") ))
+      handoff=0
+      reason=""
+      want=""
+      th=""
       case "$st" in
         in-progress)
+          th="$TH_PROGRESS"; want="dev worker"
           wtnum="$(ticket_num "$f")"
           if [ "$workers_ok" -eq 1 ]; then
             if awk -F'\t' -v p="$pname" -v n="$wtnum" '$1==p && $2 ~ ("^" n "-") {found=1} END{exit !found}' "$workers_file"; then
-              continue # 有活 worker 在做
+              handoff=1
+            else
+              reason="无活跃 worker"
             fi
-            reason="无活跃 worker"
           else
             reason="worker-list 不可用，仅按 mtime"
           fi
           ;;
-        in-review) bot=review; reason="无活跃 review 锁"; bot_active "$project" "$bot" && continue ;;
-        review-approved) bot=qa; reason="无活跃 QA 锁"; bot_active "$project" "$bot" && continue ;;
-        changes-requested) bot=dev; reason="无活跃 dev 锁"; bot_active "$project" "$bot" && continue ;;
-        ready-to-merge) bot=merge; reason="无活跃 merge 锁"; bot_active "$project" "$bot" && continue ;;
+        in-review) th="$TH_REVIEW"; want="review 会话"; reason="无活跃 review 锁"; bot_active "$project" review && handoff=1 ;;
+        review-approved) th="$TH_QA"; want="QA 会话"; reason="无活跃 QA 锁"; bot_active "$project" qa && handoff=1 ;;
+        changes-requested) th="$TH_DEV"; want="dev 会话"; reason="无活跃 dev 锁"; bot_active "$project" dev && handoff=1 ;;
+        ready-to-merge) th="$TH_MERGE"; want="merge 会话"; reason="无活跃 merge 锁"; bot_active "$project" merge && handoff=1 ;;
+        *) th="" ;;
       esac
-      idle="$age"
-      key="$project|$rel|$st|$reason"
-      printf '%s\n' "$key" >>"$current_file"
-      first="$(awk -F'\t' -v k="$key" '$1==k{print $2; exit}' "$ALERTS_FILE" 2>/dev/null || true)"
-      if [ -z "$first" ]; then
-        new_alerts=$((new_alerts + 1))
-        log_line "STALL project=$pname ticket=$rel status=$st idle=${idle}s reason=$reason hint=唤醒 ${want} 或收口"
-        [ "$DRY" -eq 0 ] && printf '%s\t%s\n' "$key" "$now" >>"$ALERTS_FILE"
-        notify_stall "$pname" "$rel" "$st" "$idle" "$reason" "唤醒 ${want} 或收口"
-      fi
+      [ "$handoff" -eq 1 ] && reason="接手方在场"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$project" "$rel" "$st" "$age" "${th:-}" >>"$obs_file"
+      [ -n "$th" ] || continue
+      [ "$age" -ge "$th" ] || continue
+      printf '%s\t%s\n' "$project" "$rel" >>"$present_file"
+      handle_watched_ticket "$project" "$pname" "$rel" "$st" "$age" "$handoff" "$reason" "$want" "$NOW"
     done
     shopt -u nullglob
   done < <(project_list)
 
-  # 清理已恢复/已变状态的记录（并记一行 RECOVERED）。
-  if [ "$DRY" -eq 0 ] && [ -f "$ALERTS_FILE" ]; then
-    while IFS=$'\t' read -r key first; do
-      [ -n "$key" ] || continue
-      if ! grep -qxF "$key" "$current_file"; then
-        log_line "RECOVERED ${key}"
+  # 恢复/清理：alerts 或账本里有记录的票，本轮不在停摆集合里逐个判定。
+  if [ "$DRY" -eq 0 ]; then
+    {
+      if [ -f "$ALERTS_FILE" ]; then
+        awk -F'\t' '{split($1,a,"|"); if (a[1]!="" && a[2]!="") print a[1]"\t"a[2]}' "$ALERTS_FILE"
       fi
-    done <"$ALERTS_FILE"
-    awk -F'\t' 'NR==FNR{cur[$0]=1; next} ($1 in cur)' "$current_file" "$ALERTS_FILE" >"$ALERTS_FILE.tmp" \
-      && mv "$ALERTS_FILE.tmp" "$ALERTS_FILE"
+      awk -F'\t' 'NF==6 {print $1"\t"$2}' "$COOL_WORK"
+    } | awk -F'\t' '!seen[$0]++' >"$cand_file"
+
+    while IFS=$'\t' read -r cproject crel; do
+      [ -n "$cproject" ] || continue
+      if awk -F'\t' -v p="$cproject" -v r="$crel" '$1==p && $2==r {found=1} END{exit !found}' "$present_file"; then
+        continue
+      fi
+      obs="$(awk -F'\t' -v p="$cproject" -v r="$crel" '$1==p && $2==r {print $3"\t"$4"\t"$5; exit}' "$obs_file")"
+      cpname="$(basename "$cproject")"
+      if [ -z "$obs" ]; then
+        # 票文件消失：RECOVERED + 删 key + 删账本行。
+        recover_ticket "$cproject" "$cpname" "$crel" del
+        continue
+      fi
+      ostatus="${obs%%$'\t'*}"
+      obs="${obs#*$'\t'}"
+      oage="${obs%%$'\t'*}"
+      oth="${obs#*$'\t'}"
+      if [ -n "$oth" ] && [ "$oage" -lt "$oth" ]; then
+        # idle 回落（票面推进）：RECOVERED + 删 key + 保留账本行。
+        recover_ticket "$cproject" "$cpname" "$crel" keep "$ostatus"
+      elif [ -z "$oth" ]; then
+        # 状态变成不巡检的值：RECOVERED + 删 key + 删账本行。
+        recover_ticket "$cproject" "$cpname" "$crel" del "$ostatus"
+      fi
+    done <"$cand_file"
   fi
-  rm -f "$workers_file" "$current_file"
-  return "$new_alerts"
+
+  if [ "$DRY" -eq 0 ]; then
+    if [ ! -f "$COOLDOWN_FILE" ] || ! cmp -s "$COOL_WORK" "$COOLDOWN_FILE"; then
+      mv "$COOL_WORK" "$COOLDOWN_FILE" 2>/dev/null || true
+    fi
+    rm -f "$COOL_WORK"
+  else
+    rm -f "$COOL_WORK"
+  fi
+  rm -f "$workers_file" "$obs_file" "$present_file" "$cand_file"
+  return "$NEW_ALERTS"
 }
 
 if [ "$ONCE" -eq 1 ]; then
@@ -245,7 +442,7 @@ if [ "$ONCE" -eq 1 ]; then
   exit 0
 fi
 
-log_line "停滞巡检启动：每 ${INTERVAL}s 一轮，项目 $(project_list | wc -l | tr -d ' ') 个，dry-run=${DRY}，notify=${STALL_NOTIFY_CMD:-none}（超时 ${NOTIFY_TIMEOUT}s）"
+log_line "停滞巡检启动：每 ${INTERVAL}s 一轮，项目 $(project_list | wc -l | tr -d ' ') 个，dry-run=${DRY}，notify=${STALL_NOTIFY_CMD:-none}（超时 ${NOTIFY_TIMEOUT}s），冷却=${RENOTIFY}s"
 trap 'log_line "收到退出信号，停止巡检"; exit 0' INT TERM
 while :; do
   scan_once

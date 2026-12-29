@@ -28,7 +28,7 @@ prod_state_snapshot() {
     while IFS= read -r f; do
       printf '%s %s\n' "${f#$base/}" "$(iso_sha256 "$f")"
     done < <(find "$base/ticket-watch" -maxdepth 2 -type f \
-      \( -name 'pending.tsv' -o -name 'pending-gate.tsv' -o -name 'stall-alerts.tsv' -o -name 'stall-notify.last' \) \
+      \( -name 'pending.tsv' -o -name 'pending-gate.tsv' -o -name 'stall-alerts.tsv' -o -name 'stall-cooldown.tsv' -o -name 'stall-notify.last' \) \
       2>/dev/null | LC_ALL=C sort)
   fi
 }

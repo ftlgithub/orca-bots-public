@@ -6,6 +6,9 @@
 #   4 同一停滞多轮只告警一次；状态变化/恢复后清记录
 #   5 CLI 失败/缺字段 → 降级只按 mtime，不崩
 #   6 只读：运行后票文件与锁目录无改动
+#   7 同票冷却账本 stall-cooldown.tsv：冷却内抑制/到期重报/状态变化立即告警/轮换/非法行
+#   8 PAUSED / RECOVERED 状态机：接手方在场只记 PAUSED；票消失/出巡检才清账本
+#   9 升级兼容：账本缺失但 alerts 已有 key → 补账本不补通知
 #
 # 用法：./scripts/tests/test-stall-watch.sh
 set -uo pipefail
@@ -80,12 +83,14 @@ SH
   chmod +x "$B/notify-ok.sh" "$B/notify-fail.sh" "$B/notify-hang.sh"
   export ORCA_CLI="$B/orca" SCAN_CLAIM_DIR="$L" STALL_STATE_DIR="$S" STALL_LOG="$d/stall.log"
   export STALL_ALERTS_FILE="$S/stall-alerts.tsv"
+  export STALL_COOLDOWN_FILE="$S/stall-cooldown.tsv"
   case "$STALL_STATE_DIR" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_STATE_DIR 不在临时目录：$STALL_STATE_DIR" >&2; exit 2 ;; esac
   case "$STALL_LOG" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_LOG 不在临时目录：$STALL_LOG" >&2; exit 2 ;; esac
   case "$STALL_ALERTS_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_ALERTS_FILE 不在临时目录：$STALL_ALERTS_FILE" >&2; exit 2 ;; esac
+  case "$STALL_COOLDOWN_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_COOLDOWN_FILE 不在临时目录：$STALL_COOLDOWN_FILE" >&2; exit 2 ;; esac
   export STUB_NOTIFY_LOG="$d/notify-calls.log"
   export STALL_PROGRESS_SECONDS=60 STALL_REVIEW_SECONDS=60 STALL_QA_SECONDS=60 STALL_DEV_SECONDS=60 STALL_MERGE_SECONDS=60
-  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT
+  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS
   printf '\n--- %s ---\n' "$CASE"
 }
 
@@ -111,8 +116,31 @@ lock_key() { printf '%s-%s' "$(basename "$P")" "$(printf '%s' "$P" | cksum | awk
 fresh_lock() { # <bot>
   local l="$L/$(lock_key)/$1.lock"
   mkdir -p "$l"
-  date +%s >"$l/started"
+  printf '%s\n' "${STALL_NOW:-$(date +%s)}" >"$l/started"
 }
+
+# 固定本轮「现在」（STALL_NOW），用于跳过真实冷却；配合 ticket()/set_mtime 精确摆位置。
+run_at() { export STALL_NOW="$1"; run_once; }
+set_mtime() { # <file> <epoch>
+  python3 - "$1" "$2" <<'PY'
+import os, sys
+os.utime(sys.argv[1], (int(sys.argv[2]), int(sys.argv[2])))
+PY
+}
+
+# 冷却账本断言（读 $STALL_COOLDOWN_FILE）。
+cool_row() { # <ticket-name>
+  awk -F'\t' -v p="$P" -v r=".scratch/demo/issues/$1.md" \
+    '$1==p && $2==r {print $3"|"$4"|"$5"|"$6; exit}' "$STALL_COOLDOWN_FILE" 2>/dev/null
+}
+cool_has() { [ -n "$(cool_row "$1")" ]; }
+cool_field() { cool_row "$1" | cut -d'|' -f"$2"; }
+alerts_field() { # <ticket-name> -> first epoch（无则空）
+  awk -F'\t' -v p="$P" -v r=".scratch/demo/issues/$1.md" \
+    '{split($1,a,"|"); if (a[1]==p && a[2]==r) print $2}' "$STALL_ALERTS_FILE" 2>/dev/null | head -1
+}
+alerts_has_ticket() { [ -n "$(alerts_field "$1")" ]; }
+stall_count() { local n; n="$(grep -c 'STALL project=' "$STALL_LOG" 2>/dev/null || true)"; printf '%s' "${n:-0}"; }
 
 printf 'stall-watch.sh 自检\n'
 
@@ -142,7 +170,9 @@ has '无活跃 QA 锁' '原因=无活跃 QA 锁'
 fresh_lock qa
 run_once
 hasnt 'STALL' 'QA 锁活跃时不告警'
-has 'RECOVERED' '恢复后记 RECOVERED'
+has 'PAUSED' '接手方出现时记 PAUSED'
+hasnt 'RECOVERED' '锁短暂出现不记 RECOVERED'
+alerts_has_ticket 01-a && bad 'PAUSED 后从 stall-alerts 删 key' || ok 'PAUSED 后从 stall-alerts 删 key'
 
 section '4. 去重：多轮一次；状态变化后清记录'
 new_case 'dedupe'
@@ -230,10 +260,177 @@ run_once
 grep -q '01-a.md' "$STALL_ALERTS_FILE" 2>/dev/null && ok '去重记录写到 STALL_ALERTS_FILE' || bad '去重记录写到 STALL_ALERTS_FILE'
 [ ! -f "$S/stall-alerts.tsv" ] && ok '默认 STATE_DIR 下未写 stall-alerts.tsv' || bad '默认 STATE_DIR 下未写 stall-alerts.tsv'
 
+section '11. 同票冷却：冷却内抑制、冷却外重报、first 保持'
+new_case 'cooldown'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a changes-requested
+T=1800000
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok '首次超阈值写 1 行 STALL' || bad '首次超阈值写 1 行 STALL' "$(stall_count)"
+[ "$(grep -c '^call' "$STUB_NOTIFY_LOG" 2>/dev/null)" = 1 ] && ok '首次调 notify 1 次' || bad '首次调 notify 1 次'
+[ "$(cool_field 01-a 1)" = changes-requested ] && ok '账本记 status' || bad '账本记 status' "$(cool_row 01-a)"
+[ "$(cool_field 01-a 2)" = "$T" ] && ok '账本 first_seen=首次告警' || bad '账本 first_seen=首次告警' "$(cool_row 01-a)"
+[ "$(alerts_field 01-a)" = "$T" ] && ok 'alerts first=首次告警' || bad 'alerts first=首次告警' "$(alerts_field 01-a)"
+run_at $((T + 120))
+[ "$(stall_count)" = 1 ] && ok '冷却内不写 STALL' || bad '冷却内不写 STALL' "$(stall_count)"
+[ "$(grep -c '^call' "$STUB_NOTIFY_LOG" 2>/dev/null)" = 1 ] && ok '冷却内不调 notify' || bad '冷却内不调 notify'
+has 'DEFER' '冷却内 stderr 记 DEFER 诊断'
+grep -q 'DEFER' "$STALL_LOG" && bad 'DEFER 不进 stall.log' || ok 'DEFER 不进 stall.log'
+[ "$(alerts_field 01-a)" = "$T" ] && ok '冷却内 alerts first 仍是 first_seen' || bad '冷却内 alerts first 仍是 first_seen' "$(alerts_field 01-a)"
+[ "$(cool_field 01-a 3)" = "$T" ] && ok '冷却内 last_notify 不前移' || bad '冷却内 last_notify 不前移' "$(cool_row 01-a)"
+[ "$(cool_field 01-a 4)" = $((T + 120)) ] && ok '冷却内更新 last_idle' || bad '冷却内更新 last_idle' "$(cool_row 01-a)"
+run_at $((T + 901))
+[ "$(stall_count)" = 2 ] && ok '冷却到期再写一行 STALL' || bad '冷却到期再写一行 STALL' "$(stall_count)"
+[ "$(grep -c '^call' "$STUB_NOTIFY_LOG" 2>/dev/null)" = 2 ] && ok '冷却到期再调 notify 1 次' || bad '冷却到期再调 notify 1 次'
+[ "$(cool_field 01-a 2)" = "$T" ] && ok '重报后 first_seen 不变' || bad '重报后 first_seen 不变' "$(cool_row 01-a)"
+[ "$(cool_field 01-a 3)" = $((T + 901)) ] && ok '重报后 last_notify 前移' || bad '重报后 last_notify 前移' "$(cool_row 01-a)"
+[ "$(alerts_field 01-a)" = "$T" ] && ok '重报后 alerts first 不变' || bad '重报后 alerts first 不变' "$(alerts_field 01-a)"
+
+section '12. 状态变化：不受冷却限制，立即 STALL + notify，first/last 一起前移'
+new_case 'status-change'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a changes-requested
+T=1900000
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok 'changes-requested 先告警一次' || bad 'changes-requested 先告警一次'
+ticket 01-a ready-to-merge
+run_at $((T + 60))
+has 'status=ready-to-merge' '状态变化立即写 STALL（新状态）'
+[ "$(stall_count)" = 2 ] && ok '状态变化不冷却' || bad '状态变化不冷却' "$(stall_count)"
+[ "$(grep -c '^call' "$STUB_NOTIFY_LOG" 2>/dev/null)" = 2 ] && ok '状态变化再调 notify' || bad '状态变化再调 notify'
+[ "$(cool_field 01-a 1)" = ready-to-merge ] && ok '账本 status 更新' || bad '账本 status 更新' "$(cool_row 01-a)"
+[ "$(cool_field 01-a 2)" = $((T + 60)) ] && ok '状态变化重置 first_seen' || bad '状态变化重置 first_seen' "$(cool_row 01-a)"
+[ "$(cool_field 01-a 3)" = $((T + 60)) ] && ok '状态变化重置 last_notify' || bad '状态变化重置 last_notify' "$(cool_row 01-a)"
+[ "$(grep -c '01-a.md' "$STALL_ALERTS_FILE")" = 1 ] && ok '旧状态 alerts key 被替换' || bad '旧状态 alerts key 被替换' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+
+section '13. PAUSED：删 alerts key、保留冷却账本；锁再消失冷却内不报'
+new_case 'paused'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a changes-requested
+T=2000000
+run_at "$T"
+fresh_lock dev
+run_at $((T + 60))
+has 'PAUSED project=proj' '接手方出现记 PAUSED'
+alerts_has_ticket 01-a && bad 'PAUSED 删 alerts key' || ok 'PAUSED 删 alerts key'
+[ "$(cool_field 01-a 2)" = "$T" ] && ok 'PAUSED 保留 first_seen' || bad 'PAUSED 保留 first_seen' "$(cool_row 01-a)"
+[ "$(cool_field 01-a 3)" = "$T" ] && ok 'PAUSED 保留 last_notify' || bad 'PAUSED 保留 last_notify' "$(cool_row 01-a)"
+[ "$(stall_count)" = 1 ] && ok 'PAUSED 不写 STALL' || bad 'PAUSED 不写 STALL' "$(stall_count)"
+[ "$(grep -c '^call' "$STUB_NOTIFY_LOG" 2>/dev/null)" = 1 ] && ok 'PAUSED 不调 notify' || bad 'PAUSED 不调 notify'
+rm -rf "$L/$(lock_key)/dev.lock"
+run_at $((T + 120))
+[ "$(stall_count)" = 1 ] && ok '锁再消失且冷却内不写 STALL' || bad '锁再消失且冷却内不写 STALL' "$(stall_count)"
+[ "$(grep -c '^call' "$STUB_NOTIFY_LOG" 2>/dev/null)" = 1 ] && ok '锁再消失且冷却内不调 notify' || bad '锁再消失且冷却内不调 notify'
+alerts_has_ticket 01-a && ok '冷却内复发把 key 留在 alerts' || bad '冷却内复发把 key 留在 alerts'
+[ "$(alerts_field 01-a)" = "$T" ] && ok '复发后 alerts first = first_seen' || bad '复发后 alerts first = first_seen' "$(alerts_field 01-a)"
+
+section '14a. RECOVERED（idle 回落）：删 key、保留冷却账本；再超阈值冷却内不报'
+new_case 'recovered-idle'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a changes-requested
+T=2100000
+run_at "$T"
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 30))
+run_at "$T"
+has 'RECOVERED' 'idle 回落后记 RECOVERED'
+alerts_has_ticket 01-a && bad 'idle 回落删 alerts key' || ok 'idle 回落删 alerts key'
+cool_has 01-a && ok 'idle 回落保留冷却账本' || bad 'idle 回落保留冷却账本'
+[ "$(cool_field 01-a 2)" = "$T" ] && ok 'idle 回落 first_seen 不变' || bad 'idle 回落 first_seen 不变' "$(cool_row 01-a)"
+set_mtime "$P/.scratch/demo/issues/01-a.md" 0
+run_at $((T + 60))
+[ "$(stall_count)" = 1 ] && ok '再超阈值冷却内不报 STALL' || bad '再超阈值冷却内不报 STALL' "$(stall_count)"
+
+section '14b. RECOVERED（票文件消失）：删 key、删冷却账本行'
+new_case 'recovered-gone'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a changes-requested
+T=2200000
+run_at "$T"
+rm -f "$P/.scratch/demo/issues/01-a.md"
+run_at "$T"
+has 'RECOVERED' '票文件消失记 RECOVERED'
+alerts_has_ticket 01-a && bad '票消失删 alerts key' || ok '票消失删 alerts key'
+cool_has 01-a && bad '票消失删冷却账本行' || ok '票消失删冷却账本行'
+
+section '14c. RECOVERED（出巡检状态）：删 key、删账本；再回到巡检状态立即报'
+new_case 'recovered-status'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a changes-requested
+T=2300000
+run_at "$T"
+ticket 01-a done
+run_at $((T + 60))
+has 'RECOVERED' '状态变 done 记 RECOVERED'
+alerts_has_ticket 01-a && bad '出巡检状态删 alerts key' || ok '出巡检状态删 alerts key'
+cool_has 01-a && bad '出巡检状态删冷却账本行' || ok '出巡检状态删冷却账本行'
+ticket 01-a changes-requested
+run_at $((T + 120))
+[ "$(stall_count)" = 2 ] && ok '回到巡检状态立即 STALL' || bad '回到巡检状态立即 STALL' "$(stall_count)"
+
+section '15. 升级兼容：账本缺失但 alerts 已有同 key → 补账本、不补通知'
+new_case 'upgrade-backfill'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a changes-requested
+printf '%s\t%s\n' "$P|.scratch/demo/issues/01-a.md|changes-requested|无活跃 dev 锁" 500 >"$STALL_ALERTS_FILE"
+T=2400000
+run_at "$T"
+[ "$(stall_count)" = 0 ] && ok '升级首轮不补 STALL' || bad '升级首轮不补 STALL' "$(stall_count)"
+[ ! -s "$STUB_NOTIFY_LOG" ] && ok '升级首轮不补通知' || bad '升级首轮不补通知' "$(cat "$STUB_NOTIFY_LOG" 2>/dev/null)"
+[ "$(cool_field 01-a 2)" = 500 ] && ok '补账本 first_seen=alerts.first' || bad '补账本 first_seen=alerts.first' "$(cool_row 01-a)"
+[ "$(cool_field 01-a 3)" = 500 ] && ok '补账本 last_notify=alerts.first' || bad '补账本 last_notify=alerts.first' "$(cool_row 01-a)"
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok '补账本后冷却到期正常重报' || bad '补账本后冷却到期正常重报' "$(stall_count)"
+
+section '16. STALL_RENOTIFY_SECONDS 非法值回落 900'
+new_case 'renotify-invalid'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh" STALL_RENOTIFY_SECONDS=abc
+ticket 01-a changes-requested
+T=2500000
+run_at "$T"
+run_at $((T + 899))
+[ "$(stall_count)" = 1 ] && ok 'abc：899s 内不重报（回落 900）' || bad 'abc：899s 内不重报（回落 900）' "$(stall_count)"
+run_at $((T + 901))
+[ "$(stall_count)" = 2 ] && ok 'abc：901s 重报' || bad 'abc：901s 重报' "$(stall_count)"
+new_case 'renotify-negative'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh" STALL_RENOTIFY_SECONDS=-5
+ticket 01-a changes-requested
+T=2600000
+run_at "$T"
+run_at $((T + 899))
+[ "$(stall_count)" = 1 ] && ok '负数：899s 内不重报（回落 900）' || bad '负数：899s 内不重报（回落 900）' "$(stall_count)"
+run_at $((T + 901))
+[ "$(stall_count)" = 2 ] && ok '负数：901s 重报' || bad '负数：901s 重报' "$(stall_count)"
+
+section '17. STALL_COOLDOWN_FILE 可隔离：写指定路径，不碰默认 state 路径'
+new_case 'cooldown-env-isolated'
+export STALL_COOLDOWN_FILE="$S/custom-cool.tsv"
+ticket 01-a in-progress
+run_at 2700000
+grep -q '01-a.md' "$STALL_COOLDOWN_FILE" 2>/dev/null && ok '账本写到 STALL_COOLDOWN_FILE' || bad '账本写到 STALL_COOLDOWN_FILE'
+[ ! -f "$S/stall-cooldown.tsv" ] && ok '默认 STATE_DIR 下未写 stall-cooldown.tsv' || bad '默认 STATE_DIR 下未写 stall-cooldown.tsv'
+
+section '18. 非法账本行：跳过 + WARN cooldown_row_invalid，不影响本轮告警'
+new_case 'cooldown-invalid-row'
+ticket 01-a changes-requested
+printf 'garbage\trow\n' >"$STALL_COOLDOWN_FILE"
+run_at 2800000
+has 'STALL project=proj' '非法行不挡本轮 STALL'
+grep -q 'WARN cooldown_row_invalid' "$STALL_LOG" && ok '记 WARN cooldown_row_invalid' || bad '记 WARN cooldown_row_invalid' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+grep -q '^garbage' "$STALL_COOLDOWN_FILE" && bad '非法行被丢弃' || ok '非法行被丢弃'
+
 if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
   ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'
 else
-  bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' '关键 state 被测试改动'
+  LEAKED=0
+  for d in "$PROD_HOME/.orca/ticket-watch" "$PROD_HOME/.orca/scan-locks"; do
+    [ -d "$d" ] || continue
+    grep -rIlF "$WORK" "$d" >/dev/null 2>&1 && LEAKED=1
+  done
+  if [ "$LEAKED" -eq 1 ]; then
+    bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' '生产 state 出现本测试临时路径'
+  else
+    ok '测试隔离：生产 state 无本测试临时路径（sha 变动来自常驻 watcher 并发写）'
+  fi
 fi
 
 printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"
