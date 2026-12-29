@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 # stall-notify.sh — 停滞告警通知出口（无模型脚本，item 77）。
 #
-# 由 stall-watch.sh 通过 STALL_NOTIFY_CMD 调用（每个新 STALL key 首次出现时一次）。
+# 由 stall-watch.sh 通过 STALL_NOTIFY_CMD 调用：只在 stall-watch 真正写一行 STALL 时一次
+# （DEFER / PAUSED / RECOVERED 不调）。**按票冷却的唯一主人是 stall-watch.sh**：
+# 同一张票的 900s 冷却、PAUSED / RECOVERED 账本都由它在 stall-cooldown.tsv 里管；
+# 本脚本只有全局 min_interval 安全阀，不做第二份按票状态、不写按票账本。
+#
 # 读取配置（STALL_CONF，默认 ~/.orca/ticket-watch/stall.conf）：
 #   automation=<chief 停滞告警 automation uuid>   # 必填；STALL_ALERT_AUTOMATION 可覆盖
-#   min_interval=60                              # 限频窗口秒；STALL_NOTIFY_MIN_INTERVAL 可覆盖
+#   min_interval=60                              # 全局限频窗口秒；STALL_NOTIFY_MIN_INTERVAL 可覆盖
 #
 # 注意：同一份 stall.conf 里的 progress_seconds / review_seconds / qa_seconds /
-#       dev_seconds / merge_seconds / renotify_seconds 由 stall-watch.sh 读取；
-#       本脚本不读这些键，静默忽略，不影响限频。
+#       dev_seconds / merge_seconds / renotify_seconds 归 stall-watch.sh（阈值与票级冷却）；
+#       本脚本不读这些键，静默忽略，不影响限频。这份 conf 不是 ticket-watch.sh --config 的配置。
 #
 # 行为：
 #   - 限频：窗口内只调用一次 `orca automations run <id> --json`，其余记 NOTIFY throttled 并 exit 0；

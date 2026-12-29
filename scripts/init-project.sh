@@ -421,6 +421,8 @@ else
 # Orca 内自动拉起 ticket-watch 监听器（幂等；非 Orca 终端不触发）
 if [[ "$TERM_PROGRAM" == "Orca" ]]; then
   for _tw_conf in "$HOME"/.orca/ticket-watch/*.conf(N); do
+    # stall.conf 归 stall-watch.sh（阈值/冷却配置，没有 project= / automations=），别喂给 ticket-watch
+    [[ ${_tw_conf:t} == stall.conf ]] && continue
     if ! pgrep -f "ticket-watch\.sh --config ${_tw_conf}" >/dev/null 2>&1; then
       nohup "__WATCH_BIN__" --config "$_tw_conf" \
         >> "$HOME/.orca/ticket-watch/gate.log" 2>&1 &

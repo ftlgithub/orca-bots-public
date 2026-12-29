@@ -262,6 +262,57 @@ grep -Fq "\"$WORK/stub/ticket-watch.sh\" --config" "$ORCA_ZSH_GATEWAY_FILE" && o
 grep -q '/old/bin/ticket-watch.sh' "$ORCA_ZSH_GATEWAY_FILE" && bad 'gateway 旧路径已清掉' || ok 'gateway 旧路径已清掉'
 printf '%s\n' "$OUT" | grep -q '已更新 .*ticket-watch 网关块' && ok '输出写明原位更新 gateway 块' || bad '输出应写明更新 gateway 块' "$OUT"
 
+# --- 网关块只喂 ticket-watch 该吃的 conf --------------------------------------
+section '网关块跳过 stall.conf'
+new_case '生成的网关块'
+GW_BLOCK="$(python3 - "$ORCA_ZSH_GATEWAY_FILE" <<'PY'
+import sys
+text = open(sys.argv[1], encoding='utf-8').read()
+start = '# >>> orca ticket-watch gateway (init-project.sh) >>>'
+end = '# <<< orca ticket-watch gateway <<<'
+i, j = text.find(start), text.find(end)
+sys.stdout.write(text[i:j + len(end)] if i >= 0 and j > i else '')
+PY
+)"
+printf '%s\n' "$GW_BLOCK" | grep -Eq '\$\{_tw_conf:t\}[[:space:]]*==[[:space:]]*stall\.conf.*continue' \
+  && ok '块内按 basename 判定跳过 stall.conf' || bad '块内缺 stall.conf 跳过判定' "$GW_BLOCK"
+printf '%s\n' "$GW_BLOCK" | grep -q 'stall-watch' \
+  && ok '跳过处有注释说明归 stall-watch' || bad '跳过处缺解释注释' "$GW_BLOCK"
+GW_LEAK="$(printf '%s\n' "$GW_BLOCK" | grep -F -- '--config' | grep -F 'stall.conf')"
+[ -z "$GW_LEAK" ] && ok '块内没有把 stall.conf 传给 --config 的形态' || bad '块内把 stall.conf 传给 --config' "$GW_LEAK"
+
+new_case 'zsh 实跑生成的块'
+GW_WATCH="$WORK/gw-bin/ticket-watch.sh"
+mkdir -p "$WORK/gw-bin"
+cat > "$GW_WATCH" <<'STUB'
+#!/usr/bin/env bash
+case " $* " in
+  *" --once "*) exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$GW_CALLS"
+exit 0
+STUB
+chmod +x "$GW_WATCH"
+GW_GATEWAY="$WORK/gw-zshrc"
+GW_PROJ="$WORK/repo/gw-proj"
+mkproj "$GW_PROJ"
+OUT="$(PATH="$WORK/bin:$PATH" ORCA_ZSH_GATEWAY_FILE="$GW_GATEWAY" INIT_TICKET_WATCH="$GW_WATCH" \
+  "$INIT" gw-proj "$GW_PROJ" --watcher zshrc --no-start 2>&1)"; RC=$?
+[ "$RC" -eq 0 ] && ok '生成网关块 exit 0' || bad '生成网关块应 exit 0' "rc=$RC $OUT"
+GW_HOME="$WORK/gw-home"
+mkdir -p "$GW_HOME/.orca/ticket-watch"
+printf 'project=%s\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/demo.conf"
+printf 'renotify_seconds=1800\n' > "$GW_HOME/.orca/ticket-watch/stall.conf"
+GW_CALLS="$WORK/gw-calls.log"
+: > "$GW_CALLS"
+GW_CALLS="$GW_CALLS" TERM_PROGRAM=Orca HOME="$GW_HOME" zsh -f "$GW_GATEWAY" >"$WORK/gw-zsh.log" 2>&1
+for _i in 1 2 3 4 5 6 7 8 9 10; do grep -q 'demo\.conf' "$GW_CALLS" 2>/dev/null && break; sleep 0.2; done
+sleep 0.3
+grep -q 'demo\.conf' "$GW_CALLS" && ok '普通项目 conf 仍被拉起' || bad '普通项目 conf 未被拉起' "$(cat "$GW_CALLS" 2>/dev/null; cat "$WORK/gw-zsh.log")"
+grep -q 'stall\.conf' "$GW_CALLS" && bad 'stall.conf 不应被拉起' "$(cat "$GW_CALLS")" || ok 'stall.conf 未被拉起'
+[ "$(grep -c '^# >>> orca ticket-watch gateway' "$GW_GATEWAY")" -eq 1 ] && ok '生成的块标记齐全（可原位更新）' || bad '生成的块标记缺失'
+for _pid in $(pgrep -f "ticket-watch.sh --config $GW_HOME" 2>/dev/null || true); do kill "$_pid" 2>/dev/null || true; done
+
 # --- --nightly / --model 覆盖 ------------------------------------------------
 section '--nightly 与模型覆盖'
 new_case 'nightly'
