@@ -20,7 +20,6 @@
 # generated: 2026-12-14T09:00+08:00
 # expires: 2026-12-15T00:00+08:00
 # expires_epoch: 1797163200
-# global_dev_wip: 3
 # reason: acme-edge 有阻塞 3 张下游票的合并
 # starved: none
 # hold: none
@@ -34,16 +33,17 @@
 字段：
 
 - `expires_epoch`：`date +%s` + 15 小时。过期后 dev 自动回到注册表顺序。
-- `global_dev_wip`：默认 3；owner 在 override 里写了 `global_dev_wip <n>` 就用它。
+- **不写 `global_dev_wip`**：plan 头部这个字段已退场，全局上限只来自 owner 的 `override.md`（见 `refs/plan-contract.md`）；老 plan 里残留也不生效。
 - `reason`：一句话说明本轮排序的主要依据。
 - `starved`：本轮被强制置顶的项目，没有写 `none`。
 - `hold`：override 里的项目，逗号分隔，没有写 `none`。
-- 表里 `dev_wip`：RANK 判定满员的项目写 0。
+- 表里 `dev_wip`：0–999 的整数；RANK 判定满员的项目写 0（软满员 = 只收口）。判断满员用**有效上限**，不是表里原值，口径见 `refs/plan-contract.md`。
+- 不把 override 的 `dev_wip` 抄进 plan 表：override 永远优先，抄一遍只会制造两份可能打架的配置。
 
 ## 写入
 
 1. 先写同目录的 `plan.md.tmp`。
-2. 校验：第一行是 `# chief plan v1`、有 `expires_epoch`、表格至少有表头。
+2. 校验：第一行是 `# chief plan v1`、有 `expires_epoch`、头部没有 `global_dev_wip`、表格至少有表头。
 3. `mv plan.md.tmp plan.md`（原子替换）。
 4. 失败：不留下半份 plan；在摘要里报 `plan-write-failed`，旧 plan 继续有效直到过期。
 

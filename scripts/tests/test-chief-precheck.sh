@@ -78,7 +78,7 @@ STUB
 }
 
 write_plan() { # <expires_epoch>
-  printf '# chief plan v1\n# expires_epoch: %s\n# global_dev_wip: 3\n\n| rank | slug | dev_wip | note |\n|---|---|---|---|\n| 1 | demo | 2 | t |\n' "$1" > "$PORTFOLIO_DIR/plan.md"
+  printf '# chief plan v1\n# expires_epoch: %s\n\n| rank | slug | dev_wip | note |\n|---|---|---|---|\n| 1 | demo | 2 | t |\n' "$1" > "$PORTFOLIO_DIR/plan.md"
 }
 
 run_precheck() {

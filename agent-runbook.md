@@ -159,7 +159,7 @@ Dev / Merge 的 SOUL 会调用 `scripts/ticket.sh ... --local .scratch/<slug>/is
 
 > 代价：这是 vendored 副本，pstack 更新后不会自动同步。需要时手动再 `cp` 一次；`register-project.sh add` 只在缺失时安装，不覆盖已有副本（但会同步 `predicates.sh` 到最新源）。
 
-**共享 predicate 单一源（2026-12-20，item 86）**：状态转移表 `allowed_from`、端口→目标表 `port_target`、硬编码 scan/write 表与 `dev_wip`/并发上限语义都在 `scripts/predicates.sh` 一处。`ticket.sh` 必须与同目录 `predicates.sh` 成对分发（缺则报错）；`scan-claim-json.py` / `scan-claim.sh` / `dev-precheck.sh` / `dev-butler/scripts/plan-gate.sh` 同样引用它；`~/.orca/bin/` 由 `sync-runtime.sh` 的 `RUNTIME_TOOLS` 安装。如果本机同时有四个项目仓副本（orca-bots / acme-plugin / acme-api / acme-lib 的 `scripts/ticket.sh` + `scripts/predicates.sh`），`test-acceptance.sh` §5 会校验 `sha256` 一致，缺一失败；公开克隆没有这些可选目录时该节自动跳过。改 predicates 后要四仓同步：`cp` 两个文件到各项目 `scripts/` 并提交推送。
+**共享 predicate 单一源（2026-12-20，item 86）**：状态转移表 `allowed_from`、端口→目标表 `port_target`、硬编码 scan/write 表与 `dev_wip`/并发上限语义都在 `scripts/predicates.sh` 一处（指令语法与生效规则以 `chief-butler/refs/plan-contract.md` 为唯一权威，见 §5.15）。`ticket.sh` 必须与同目录 `predicates.sh` 成对分发（缺则报错）；`scan-claim-json.py` / `scan-claim.sh` / `dev-precheck.sh` / `dev-butler/scripts/plan-gate.sh` 同样引用它；`~/.orca/bin/` 由 `sync-runtime.sh` 的 `RUNTIME_TOOLS` 安装。如果本机同时有四个项目仓副本（orca-bots / acme-plugin / acme-api / acme-lib 的 `scripts/ticket.sh` + `scripts/predicates.sh`），`test-acceptance.sh` §5 会校验 `sha256` 一致，缺一失败；公开克隆没有这些可选目录时该节自动跳过。改 predicates 后要四仓同步：`cp` 两个文件到各项目 `scripts/` 并提交推送。
 
 **新项目**：`register-project.sh add` 会自动安装 `predicates.sh` 与 `ticket.sh` 并 `chmod +x`，不用手动跑下面的命令。**已登记但缺脚本的项目**：用下面的命令补装。
 
@@ -311,7 +311,7 @@ orca automations create --bot dev-butler --agent opencode2 --model "$FRONTIER_SC
   --trigger "*/3 * * * *" \
   --precheck "$HOME/.orca/bin/dev-precheck.sh \"$PROJECT_PATH\"" \
   --prompt "project: $PROJECT_SLUG
-跑 $HOME/.orca/bin/dev-precheck.sh 对应的两种唤醒：有 ready-for-agent / changes-requested 的票 → 按 SOUL 的 SCAN 派工，本轮最多 2 张且与已在跑的 worker 合计不超过 2，每张处理完立即 release，再 claim 下一张；只有 in-progress 超时的票（对账唤醒）→ 不派工，读票末尾「交接」+ 看 worker 状态，收口或升级。要 owner 拍板的事一律建 item，不在 chat 里问。派完即结束，不驻留等 worker；无票或全部 blocked 也要先 release 再停。仓库路径见 ~/.orca/bot-projects.md。"
+跑 $HOME/.orca/bin/dev-precheck.sh 对应的两种唤醒：有 ready-for-agent / changes-requested 的票 → 按 SOUL 的 SCAN 派工，每张处理完立即 release，再 claim 下一张；能派几张以 precheck / plan-gate 的行内诊断为准（本项目有效上限 + 全局上限按 override，见 §5.15），不要自己按全局固定数封顶；只有 in-progress 超时的票（对账唤醒）→ 不派工，读票末尾「交接」+ 看 worker 状态，收口或升级。要 owner 拍板的事一律建 item，不在 chat 里问。派完即结束，不驻留等 worker；无票或全部 blocked 也要先 release 再停。仓库路径见 ~/.orca/bot-projects.md。"
 ```
 
 > **Dev 的 precheck 是包装脚本**，不是直接 `scan-claim.sh claim`：`dev-precheck.sh <repo>` 先按状态放行，不成立再按「`in-progress` 超过 30 分钟没动」放行。后者兜的是 worker 完成消息丢失、票永远卡在 `in-progress` 的洞（2026-12-09 实测发生过一次）。阈值 `DEV_STALE_SECONDS` 默认 600（10 分钟，2026-12-18 由 30 分钟收紧）。**对账加速（item 103）**：`worker-list` 显示该 in-progress 票对应 worker 已 `liveness=exited` 且没有活 worker 在跑该票时，不等 600s，按 `DEV_RECONCILE_SECONDS`（默认 0，立即对账）直接作为对账候选放行 `claim-stale`；有活 worker 仍跳过，worker-list 不可用/workspace 对不上时退回原 `DEV_STALE_SECONDS` 规则。其它四个 Bot 仍直接用 `scan-claim.sh claim`。
@@ -722,6 +722,45 @@ bash "$HOME/.orca/bots/dev-butler/scripts/report-check.sh" <回报 body 文件�
    - `models-check: result=ok` exit 0；`result=drift` exit 1（只告警不改配置）；`result=unverifiable` exit 3（live 读不到/无 automation）；`error=config-missing` exit 2。
    - 该模式只读，不写 `switch-log.md`。自检：`./scripts/tests/test-runtime-ops.sh` 的 `models-*` 用例（一致/漂移/不可核/缺配置）。
 4. 更新文档：改 [`bot-model-plan.md`](./bot-model-plan.md) §10 对应行，并在 §9 追加一行「日期 | 对象 | 旧 → 新 | 原因」。
+
+### 5.15 dev 并发的单一来源（`override.md`）
+
+dev 并发只由 `~/.orca/portfolio/override.md`（不在仓库里）与 `DEV_MAX_WORKERS` 决定；plan 只是建议。指令语法、优先级、`0` 的区别与契约用例表以 [`chief-butler/refs/plan-contract.md`](./chief-butler/refs/plan-contract.md) 为唯一权威，决策见 [`docs/adr/0001-dev-wip-single-source.md`](./docs/adr/0001-dev-wip-single-source.md)。这里只写运维动作。
+
+调并发（改文件即生效，不用重启）：
+
+```bash
+PF="${PORTFOLIO_DIR:-$HOME/.orca/portfolio}"
+cat >>"$PF/override.md" <<'EOF'
+dev_wip acme-api 3            # 只把这个项目的上限改成 3；0 = 暂停派新工
+global_dev_wip 4              # 可选：全局封顶 4；不写 = 不封顶
+EOF
+```
+
+- **每项目**：`dev_wip <slug> <n>`，`n` 是 0–999；`0` = 暂停该项目派新工（仍收口、仍参与排序）。
+- **全局**：`global_dev_wip <n>`，只有写了才封顶；没写就不封顶（**不是默认 3**）。`0` = 全局暂停派新工。
+- **整项目冻结**（连排序一起停）用 `hold <slug>`，不要用 `dev_wip 0`：两者的分工见契约「三个 0 与 hold 的区别」。
+- 同一条指令写多行取最后一条合法行；写错值或写错 slug 会被静默忽略，所以改完务必核对输出（下一条）。
+- 外部编辑面 / 下游工具若修改或解析同一份 `override.md`，照契约的指令表与解析细则，不另立语法。
+
+核对（只读，不碰票、不建 worktree）：
+
+```bash
+bash "$HOME/.orca/bots/dev-butler/scripts/plan-gate.sh" <项目绝对路径>; echo "rc=$?"
+```
+
+- 看 `dev_wip=` 与 `src=`：`src=override` 说明 override 生效；`src=plan` / `src=default` 说明 override 那行没被认（slug 写错、值非法或没写）。
+- 看 `global=`：`unlimited` = 没设全局上限；数字 = override 里的上限；`workers=` 是本项目桶里的活跃 worker 数。
+- `rc=0` 放行、`rc=1` 拦、`rc=2` 脚本缺失 / 用法错误（fail-open）。
+- 诊断里出现 `degraded` 或 `unknown=<n>`：`worker-list` 不可用或有 worker 的 workspace 解析不出项目，本项目桶按 `in-progress` 票数近似（宁可少派），修好 CLI 后自动回到精确计数。
+
+已退场、不要再写的东西：
+
+- plan 头部 `# global_dev_wip: <n>`：chief 不再写，读取方不再读，老 plan 里残留也不生效；不需要批量清洗。
+- 任何“全局 busy 达到 3 就整库停”的旧闸门：已删。一个项目满员不会拦另一个项目；要限制全局就写 `global_dev_wip`。
+- automation prompt 里写死的“合计不超过 2”：以 precheck / plan-gate 的诊断行为准（§5.1 已改）。
+
+> 运行时副本：`~/.orca/bin/predicates.sh`、`~/.orca/bin/dev-precheck.sh`、`~/.orca/bots/dev-butler/scripts/plan-gate.sh` 由 `./scripts/sync-runtime.sh` 部署。改语义的票合并后要同步一次再让新扫描生效（只读比对用 `./scripts/sync-runtime.sh --check`）。
 
 ## 6. 冒烟测试
 
