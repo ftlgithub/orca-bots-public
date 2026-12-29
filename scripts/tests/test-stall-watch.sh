@@ -90,7 +90,7 @@ SH
   case "$STALL_COOLDOWN_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_COOLDOWN_FILE 不在临时目录：$STALL_COOLDOWN_FILE" >&2; exit 2 ;; esac
   export STUB_NOTIFY_LOG="$d/notify-calls.log"
   export STALL_PROGRESS_SECONDS=60 STALL_REVIEW_SECONDS=60 STALL_QA_SECONDS=60 STALL_DEV_SECONDS=60 STALL_MERGE_SECONDS=60
-  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS
+  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS STALL_CONF
   printf '\n--- %s ---\n' "$CASE"
 }
 
@@ -417,6 +417,121 @@ run_at 2800000
 has 'STALL project=proj' '非法行不挡本轮 STALL'
 grep -q 'WARN cooldown_row_invalid' "$STALL_LOG" && ok '记 WARN cooldown_row_invalid' || bad '记 WARN cooldown_row_invalid' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
 grep -q '^garbage' "$STALL_COOLDOWN_FILE" && bad '非法行被丢弃' || ok '非法行被丢弃'
+
+# ---- 分状态阈值 + stall.conf 覆盖（票 02） ----
+unset_thresholds() { unset STALL_PROGRESS_SECONDS STALL_REVIEW_SECONDS STALL_QA_SECONDS STALL_DEV_SECONDS STALL_MERGE_SECONDS; }
+
+# 默认阈值边界：阈值前一秒不报，恰好在阈值那一秒报。
+boundary_case() { # <status> <threshold>
+  new_case "threshold-$1"
+  unset_thresholds
+  ticket 01-a "$1" 0
+  local T=3000000
+  set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - $2 + 1))
+  run_at "$T"
+  [ "$(stall_count)" = 0 ] && ok "$1：$(( $2 - 1 ))s 未到阈值不报" || bad "$1：$(( $2 - 1 ))s 未到阈值不报" "$(stall_count)"
+  set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - $2))
+  run_at "$T"
+  [ "$(stall_count)" = 1 ] && ok "$1：$(( $2 ))s 到阈值即报" || bad "$1：$(( $2 ))s 到阈值即报" "$(stall_count)"
+}
+
+section '25. 默认分状态阈值 600/600/900/600/900（599/600、899/900 边界）'
+boundary_case in-progress 600
+boundary_case in-review 600
+boundary_case review-approved 900
+boundary_case changes-requested 600
+boundary_case ready-to-merge 900
+
+section '26. stall.conf 的 progress_seconds 覆盖默认（含空白/注释/双引号解析）'
+new_case 'conf-override'
+unset_thresholds
+export STALL_CONF="$S/stall.conf"
+printf '# 阈值配置\n\n  progress_seconds = "123"  \n' >"$STALL_CONF"
+ticket 01-a in-progress 0
+T=3100000
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 122))
+run_at "$T"
+[ "$(stall_count)" = 0 ] && ok 'conf progress=123：122s 不报' || bad 'conf progress=123：122s 不报' "$(stall_count)"
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 123))
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok 'conf progress=123：123s 报' || bad 'conf progress=123：123s 报' "$(stall_count)"
+
+section '27. env 压过 conf'
+new_case 'env-over-conf'
+export STALL_CONF="$S/stall.conf" STALL_PROGRESS_SECONDS=200
+printf 'progress_seconds=100\n' >"$STALL_CONF"
+ticket 01-a in-progress 0
+T=3200000
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 150))
+run_at "$T"
+[ "$(stall_count)" = 0 ] && ok 'env=200 压过 conf=100（150s 不报）' || bad 'env=200 压过 conf=100（150s 不报）' "$(stall_count)"
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 200))
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok 'env=200 生效（200s 报）' || bad 'env=200 生效（200s 报）' "$(stall_count)"
+
+section '28. 非法阈值回落默认 + WARN conf_invalid（启动一次）'
+new_case 'conf-invalid'
+unset_thresholds
+export STALL_CONF="$S/stall.conf"
+printf 'progress_seconds=abc\nqa_seconds=0\ndev_seconds=-5\n' >"$STALL_CONF"
+ticket 01-a in-progress 0
+T=3300000
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 599))
+run_at "$T"
+[ "$(stall_count)" = 0 ] && ok 'abc 回落默认 600（599s 不报）' || bad 'abc 回落默认 600（599s 不报）' "$(stall_count)"
+[ "$(grep -c 'WARN conf_invalid key=progress_seconds value=abc using=600' "$STALL_LOG" 2>/dev/null)" = 1 ] \
+  && ok 'WARN progress_seconds=abc using=600 仅一次' || bad 'WARN progress_seconds=abc using=600 仅一次' "$(grep 'WARN conf_invalid' "$STALL_LOG" 2>/dev/null | tr '\n' ';')"
+grep -q 'WARN conf_invalid key=qa_seconds value=0 using=900' "$STALL_LOG" 2>/dev/null && ok 'WARN qa_seconds=0 using=900' || bad 'WARN qa_seconds=0 using=900' "$(grep 'qa_seconds' "$STALL_LOG" 2>/dev/null)"
+grep -q 'WARN conf_invalid key=dev_seconds value=-5 using=600' "$STALL_LOG" 2>/dev/null && ok 'WARN dev_seconds=-5 using=600' || bad 'WARN dev_seconds=-5 using=600' "$(grep 'dev_seconds' "$STALL_LOG" 2>/dev/null)"
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 600))
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok '非法值回落默认后 600s 正常报' || bad '非法值回落默认后 600s 正常报' "$(stall_count)"
+
+section '29. conf 含 notify/未知键：静默忽略，不报未知键、不影响巡检'
+new_case 'conf-notify-keys'
+unset_thresholds
+export STALL_CONF="$S/stall.conf"
+cat >"$STALL_CONF" <<'CONF'
+automation=auto-test-123
+min_interval=30
+progress_seconds=600
+some_future_key=42
+CONF
+ticket 01-a changes-requested 0
+T=3400000
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 599))
+run_at "$T"
+[ "$(stall_count)" = 0 ] && ok '含 notify 键：599s 不报' || bad '含 notify 键：599s 不报' "$(stall_count)"
+hasnt '未知' '不输出“未知键”'
+hasnt 'WARN conf_invalid' '不误报 conf_invalid'
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 600))
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok '含 notify 键：600s 正常报' || bad '含 notify 键：600s 正常报' "$(stall_count)"
+
+section '30. stall.conf 的 renotify_seconds 生效；env 压过 conf'
+new_case 'conf-renotify'
+unset_thresholds
+export STALL_CONF="$S/stall.conf"
+printf 'renotify_seconds=30\n' >"$STALL_CONF"
+ticket 01-a changes-requested
+T=3500000
+run_at "$T"
+[ "$(stall_count)" = 1 ] && ok 'conf renotify=30：首次告警' || bad 'conf renotify=30：首次告警' "$(stall_count)"
+run_at $((T + 29))
+[ "$(stall_count)" = 1 ] && ok 'conf renotify=30：29s 内不重报' || bad 'conf renotify=30：29s 内不重报' "$(stall_count)"
+run_at $((T + 30))
+[ "$(stall_count)" = 2 ] && ok 'conf renotify=30：30s 重报' || bad 'conf renotify=30：30s 重报' "$(stall_count)"
+new_case 'conf-renotify-env'
+unset_thresholds
+export STALL_CONF="$S/stall.conf" STALL_RENOTIFY_SECONDS=45
+printf 'renotify_seconds=30\n' >"$STALL_CONF"
+ticket 01-a changes-requested
+T=3600000
+run_at "$T"
+run_at $((T + 44))
+[ "$(stall_count)" = 1 ] && ok 'env=45 压过 conf=30：44s 内不重报' || bad 'env=45 压过 conf=30：44s 内不重报' "$(stall_count)"
+run_at $((T + 45))
+[ "$(stall_count)" = 2 ] && ok 'env=45 生效：45s 重报' || bad 'env=45 生效：45s 重报' "$(stall_count)"
 
 if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
   ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'

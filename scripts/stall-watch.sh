@@ -10,12 +10,12 @@
 #   选项：--project <绝对路径>（可多次；默认读注册表全部项目）
 #         --registry <file>  --state-dir <dir>  --log <file>
 #
-# 判定（阈值均可 env 覆盖）：
-#   in-progress     期待 dev worker/会话       STALL_PROGRESS_SECONDS（默认 300）
-#   in-review       期待 review 会话/锁        STALL_REVIEW_SECONDS（默认 900）
-#   review-approved 期待 QA                    STALL_QA_SECONDS（默认 300）
-#   changes-requested 期待 dev                 STALL_DEV_SECONDS（默认 300）
-#   ready-to-merge  期待 merge                 STALL_MERGE_SECONDS（默认 300）
+# 判定（阈值优先级：env > stall.conf > 默认）：
+#   in-progress       期待 dev worker/会话  STALL_PROGRESS_SECONDS / progress_seconds（默认 600）
+#   in-review         期待 review 会话/锁   STALL_REVIEW_SECONDS   / review_seconds（默认 600）
+#   review-approved   期待 QA               STALL_QA_SECONDS       / qa_seconds（默认 900）
+#   changes-requested 期待 dev              STALL_DEV_SECONDS      / dev_seconds（默认 600）
+#   ready-to-merge    期待 merge            STALL_MERGE_SECONDS    / merge_seconds（默认 900）
 #   ready-for-agent / hold / needs-* / done → 不巡检（由 plan/人决定）
 #
 # 状态机（每张票每轮归入一个状态）：
@@ -46,7 +46,12 @@
 #   STALL_ALERTS_FILE    去重状态文件（默认 $STALL_STATE_DIR/stall-alerts.tsv）；
 #                        测试/e2e 应指向临时路径，别写生产 state
 #   STALL_COOLDOWN_FILE  冷却账本（默认 $STALL_STATE_DIR/stall-cooldown.tsv）
-#   STALL_RENOTIFY_SECONDS 票级冷却窗口秒数（默认 900；非数字/负数回落 900）
+#   STALL_CONF           阈值/冷却配置文件（默认 $STALL_STATE_DIR/stall.conf）；
+#                        读 progress_seconds / review_seconds / qa_seconds / dev_seconds /
+#                        merge_seconds / renotify_seconds，优先级 env > conf > 默认。
+#                        非法阈值（非整数/负数/0）回落默认并启动时记一条 WARN conf_invalid；
+#                        automation / min_interval / 未知键静默忽略（automation、min_interval 归 stall-notify.sh）。
+#   STALL_RENOTIFY_SECONDS 票级冷却窗口秒数（env 覆盖 conf renotify_seconds，默认 900）
 #   STALL_NOW            epoch 秒，测试/手工用（缺省 date +%s）；固定后不等待真实时间即可验证冷却
 #   SCAN_CLAIM_TTL_SECONDS 锁新鲜度 TTL（默认 720）
 set -uo pipefail
@@ -86,15 +91,8 @@ while [ $# -gt 0 ]; do
 done
 
 TTL="${SCAN_CLAIM_TTL_SECONDS:-720}"
-TH_PROGRESS="${STALL_PROGRESS_SECONDS:-300}"
-TH_REVIEW="${STALL_REVIEW_SECONDS:-900}"
-TH_QA="${STALL_QA_SECONDS:-300}"
-TH_DEV="${STALL_DEV_SECONDS:-300}"
-TH_MERGE="${STALL_MERGE_SECONDS:-300}"
 NOTIFY_TIMEOUT="${STALL_NOTIFY_TIMEOUT:-20}"
 case "$NOTIFY_TIMEOUT" in '' | *[!0-9]*) NOTIFY_TIMEOUT=20 ;; esac
-RENOTIFY="${STALL_RENOTIFY_SECONDS:-900}"
-case "$RENOTIFY" in '' | *[!0-9]*) RENOTIFY=900 ;; esac
 
 # 所有「现在」的唯一来源：STALL_NOW 固定后整轮时间一致，测试/手工可跳过冷却。
 now() { printf '%s' "${NOW_OVERRIDE:-$(date +%s)}"; }
@@ -104,6 +102,50 @@ log_line() {
   printf '%s\n' "$line"
   if [ "$DRY" -eq 0 ]; then mkdir -p "$(dirname "$LOG")"; printf '%s\n' "$line" >>"$LOG"; fi
 }
+
+# ---- 分状态阈值（env > stall.conf > 默认；非法值回落默认并 WARN 一次） ----
+CONF="${STALL_CONF:-$STATE_ROOT/stall.conf}"
+
+# 读简单 key=value 配置：忽略空行与 # 注释，去首尾空白与成对双引号（与 stall-notify.sh 同口径）。
+conf_value() {
+  local key="$1" file="$2" line k v
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in '' | '#'*) continue ;; *=*) ;; *) continue ;; esac
+    k="${line%%=*}"
+    k="${k%"${k##*[![:space:]]}"}"
+    [ "$k" = "$key" ] || continue
+    v="${line#*=}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    v="${v%"${v##*[![:space:]]}"}"
+    v="${v%\"}"
+    v="${v#\"}"
+    printf '%s' "$v"
+    return 0
+  done <"$file"
+}
+
+# 正整数阈值：env 优先，其次 conf，最后默认；非整数/负数/0/前导零回落默认并记 WARN。
+# 结果放全局 RESOLVED（WARN 走 log_line，不能塞进命令替换，否则会被当成阈值）。
+th_pick() { # <env_name> <env_value> <conf_key> <default>
+  local env_name="$1" v="$2" key="$3" def="$4" src="$3"
+  if [ -z "$v" ]; then v="$(conf_value "$key" "$CONF")"; else src="$env_name"; fi
+  case "$v" in
+    '') RESOLVED="$def"; return 0 ;;
+    [1-9] | [1-9][0-9]*) RESOLVED="$v"; return 0 ;;
+  esac
+  log_line "WARN conf_invalid key=$src value=$v using=$def"
+  RESOLVED="$def"
+}
+
+RESOLVED=""
+th_pick STALL_PROGRESS_SECONDS "${STALL_PROGRESS_SECONDS:-}" progress_seconds 600; TH_PROGRESS="$RESOLVED"
+th_pick STALL_REVIEW_SECONDS "${STALL_REVIEW_SECONDS:-}" review_seconds 600; TH_REVIEW="$RESOLVED"
+th_pick STALL_QA_SECONDS "${STALL_QA_SECONDS:-}" qa_seconds 900; TH_QA="$RESOLVED"
+th_pick STALL_DEV_SECONDS "${STALL_DEV_SECONDS:-}" dev_seconds 600; TH_DEV="$RESOLVED"
+th_pick STALL_MERGE_SECONDS "${STALL_MERGE_SECONDS:-}" merge_seconds 900; TH_MERGE="$RESOLVED"
+th_pick STALL_RENOTIFY_SECONDS "${STALL_RENOTIFY_SECONDS:-}" renotify_seconds 900; RENOTIFY="$RESOLVED"
 
 project_list() {
   local slug path
@@ -442,7 +484,7 @@ if [ "$ONCE" -eq 1 ]; then
   exit 0
 fi
 
-log_line "停滞巡检启动：每 ${INTERVAL}s 一轮，项目 $(project_list | wc -l | tr -d ' ') 个，dry-run=${DRY}，notify=${STALL_NOTIFY_CMD:-none}（超时 ${NOTIFY_TIMEOUT}s），冷却=${RENOTIFY}s"
+log_line "停滞巡检启动：每 ${INTERVAL}s 一轮，项目 $(project_list | wc -l | tr -d ' ') 个，dry-run=${DRY}，notify=${STALL_NOTIFY_CMD:-none}（超时 ${NOTIFY_TIMEOUT}s），阈值 progress=${TH_PROGRESS}s review=${TH_REVIEW}s qa=${TH_QA}s dev=${TH_DEV}s merge=${TH_MERGE}s（env > conf > 默认；conf=${CONF}），冷却=${RENOTIFY}s"
 trap 'log_line "收到退出信号，停止巡检"; exit 0' INT TERM
 while :; do
   scan_once
