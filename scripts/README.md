@@ -46,10 +46,10 @@ scripts/
 | `scripts/scan-claim-effective.sh` | effective 读取 / 通知 / 日志模块（source）：`resolve_effective`/`node_state`/`drop_marker`/`alert_read_failure` 等 | `scan-claim.sh` source | 是 | 锁家族 + effective/notify |
 | `scripts/scan-claim-claim.sh` | claim 编排与子命令模块（source）：`write_round_snapshot`/`claim_and_announce`/`cmd_*` | `scan-claim.sh` source | 是 | 锁家族；子命令实现 |
 | `scripts/scan-claim-json.py` | `scan-claim` 的 Python helper：`snapshot_value`/`node_state`/日志/snapshot 写入/heartbeat | `scan-claim.sh` 与锁模块调用 | 是 | 锁家族；读 `predicates.sh` 硬编码表 |
-| `scripts/predicates.sh` | 共享 predicate 单一源：状态转移表、端口→目标、硬编码 scan/write 表、`dev_wip`/并发语义（override `dev_wip` / `global_dev_wip` 解析、有效上限三元组、按项目桶计数、worker-list 降级近似） | 被 `ticket.sh` / `scan-claim-json.py` / `scan-claim.sh` / `dev-precheck.sh` / `plan-gate.sh` source/引用 | 是 | 状态机 / 锁 / dev 并发共用单一源 |
+| `scripts/predicates.sh` | 共享 predicate 单一源：状态转移表、端口→目标、硬编码 scan/write 表、`dev_wip`/并发语义（override `dev_wip` / `global_dev_wip` 解析、有效上限三元组、按项目桶计数、worker-list 降级近似；指令语法权威在 `chief-butler/refs/plan-contract.md`） | 被 `ticket.sh` / `scan-claim-json.py` / `scan-claim.sh` / `dev-precheck.sh` / `plan-gate.sh` source/引用 | 是 | 状态机 / 锁 / dev 并发共用单一源 |
 | `scripts/effective.sh` | runtime-effective 读取器：有配置读 effective、无配置走硬编码；探测三态 fail-closed | `scan-claim-effective.sh`、`ticket.sh`、health/rollback、`pipeline` | 是 | effective |
 | `scripts/pipeline` | runtime-effective launcher：定位 `acme-plugin` 检出并 exec 其 CLI | `effective.sh`、Bot/文档命令、人工 | 是 | effective |
-| `scripts/dev-precheck.sh` | Dev Frontier 扫描 precheck：worker 满员/DAG/`dev_wip` 闸门 + `claim`/`claim-stale` | Dev automation precheck、`ticket-watch.sh`（dev 闸门） | 是 | 触发 / precheck |
+| `scripts/dev-precheck.sh` | Dev Frontier 扫描 precheck：本项目桶满员（有效上限 override > plan > 默认 2，全局上限只认 override）/DAG 门禁 + `claim`/`claim-stale` | Dev automation precheck、`ticket-watch.sh`（dev 闸门） | 是 | 触发 / precheck |
 | `scripts/chief-precheck.sh` | chief-butler precheck：输入变化/plan 缺失过期才唤醒 | chief automation precheck | 是 | 触发 / precheck |
 | `scripts/ticket-watch.sh` | 事件驱动加速器：监听 `.scratch` 状态变化触发 automation；pending/defer/pending-gate ALERT | launchd / zshrc gateway / `init-project.sh` | 是 | 触发；改后需重启常驻进程 |
 | `scripts/ticket-brief.sh` | review/qa 机械取证（票面/MR/checks/threads/可选复测）+ 首动作自动写锁身份 | review/qa phases | 是 | review / QA |
@@ -92,9 +92,9 @@ scripts/
 | `scripts/tests/test-ticket.sh` | `ticket.sh` 自检：端口化 status + round 快照 + 旧形式回归 + predicate parity | `test-all.sh` / 人工 | 否 | 状态机 |
 | `scripts/tests/test-predicates.sh` | `predicates.sh` 自检：override `dev_wip` 解析 / 有效上限三元组（cap·source·pause）/ 全局上限默认不封顶 / 活跃 worker 分桶 / worker-list 降级与 in-progress 近似；既有函数语义回归 | `test-all.sh` / 人工 | 否 | 共享 predicate（dev 并发） |
 | `scripts/tests/test-bot-write-paths.sh` | 四个 Bot 端口写路径冒烟 + 阶段文件静态断言 | `test-all.sh` / 人工 | 否 | 状态机 / 写路径 |
-| `scripts/tests/test-dev-precheck.sh` | `dev-precheck.sh` 自检：DAG 门禁/worker 满员/claim-stale 兜底 | `test-all.sh` / 人工 | 否 | precheck |
+| `scripts/tests/test-dev-precheck.sh` | `dev-precheck.sh` 自检：DAG 门禁/本项目桶满员/override 上限优先/plan 回落四态/plan `0` 软满员/全局未设·设·0/unknown 与坏快照降级/claim-stale 兜底 | `test-all.sh` / 人工 | 否 | precheck |
 | `scripts/tests/test-chief-precheck.sh` | `chief-precheck.sh` 自检：plan 过期/指纹去重/输入变化/--force | `test-all.sh` / 人工 | 否 | precheck |
-| `scripts/tests/test-dispatch-once.sh` | `dev-butler/scripts/dispatch-once.sh` 自检：dry-run/派工/幂等/模型单一源 | `test-all.sh` / 人工 | 否 | dev |
+| `scripts/tests/test-dispatch-once.sh` | `dev-butler/scripts/dispatch-once.sh` 自检：dry-run/派工/幂等/模型单一源/plan-gate 前置（block 不建 run·task·worktree·worker，全局数不再二次比较） | `test-all.sh` / 人工 | 否 | dev |
 | `scripts/tests/test-merge-once.sh` | `merge-butler/scripts/merge-once.sh` 自检：manual 守卫/跨仓/dry-run/关闭流程 | `test-all.sh` / 人工 | 否 | merge |
 | `scripts/tests/test-effective.sh` | `effective.sh` 自检：探测三态/fetch/失败口径/去抖/锁 | `test-all.sh` / 人工 | 否 | effective |
 | `scripts/tests/test-pipeline-launcher.sh` | `scripts/pipeline` 启动器自检：读图物化/缓存/锁/旧路径 | `test-all.sh` / 人工 | 否 | effective |

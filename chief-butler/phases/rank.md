@@ -7,6 +7,7 @@
 ## 候选集
 
 - 排除 `override.md` 里写了 `hold <slug>` 的项目（它们不参与排序，摘要里标红）。
+- `dev_wip <slug> 0` 的项目**仍参与排序**（它只停派新工，不停收口）；两者分工见 `refs/plan-contract.md`。
 - registry 里路径不存在的项目仍然列出，但排在最后并注明原因。
 - 没有可派票的项目仍参与排序（它可能卡在 review/qa/merge），只是得分低。
 
@@ -35,12 +36,16 @@
 
 | 阶段 | 每项目 | 全局 |
 |---|---|---|
-| dev | plan 表里的 `dev_wip`（默认 2） | plan 头部 `global_dev_wip`（默认 3） |
+| dev | 该项目的**有效上限**（override `dev_wip` > plan 表 `dev_wip` > `DEV_MAX_WORKERS` 默认 2） | 只来自 override 的 `global_dev_wip <n>`；没写就不封顶 |
 | review / qa | 不写进 plan，维持现状 | 维持现状 |
 | merge | 不写进 plan，维持现状 | 维持现状 |
 
-- 每项目 WIP 用在写 plan 时对 `in_progress` 的判断：`in_progress >= dev_wip` 的项目 `dev_wip` 写成 0，表示“满员只收口”。
-- 全局 WIP 只是提示，真正的并发闸门在 `dev-precheck.sh`。
+有效上限的优先级与 `0` 的三种含义只在 `refs/plan-contract.md` 写了一遍，这里不重复。
+
+- 判断某项目是否满员，用它的**有效上限**，不是 plan 表里的原值：`in_progress >= 有效上限` 的项目，plan 表 `dev_wip` 写 0，表示“此刻满员只收口”（软满员，不是暂停）。
+- 有 override `dev_wip` 的项目，plan 表那一列只是我的判断记录——闸门按 override 算，写 0 也不会盖过 override。
+- plan 头部**不再有 `global_dev_wip`**：我不写，写了也不生效。全局上限由 owner 在 `override.md` 里决定，我只在摘要里指出当前是有上限还是不封顶，不替他模拟全局闸门。
+- plan 只给建议，真正的并发闸门在 `dev-precheck.sh`（本项目桶）与 `dev-butler/scripts/plan-gate.sh`。
 
 ## 输出
 
