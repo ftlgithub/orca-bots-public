@@ -10,6 +10,25 @@
 #   选项：--project <绝对路径>（可多次；默认读注册表全部项目）
 #         --registry <file>  --state-dir <dir>  --log <file>
 #
+# 项目枚举：
+#   默认只扫注册表（--registry，缺省 $ORCA_BOT_PROJECTS 或 ~/.orca/bot-projects.md）里路径
+#   确实存在的项目；不存在的路径跳过（--dry-run 时 stderr 一行 SKIP），不告警、不崩。
+#   显式 --project 信任调用方、不查注册表（既有测试 / e2e 用未登记的临时项目）：
+#   临时项目必须配临时 state（--state-dir / STALL_LOG / STALL_ALERTS_FILE /
+#   STALL_COOLDOWN_FILE），否则临时项目的 key 会写进生产 ~/.orca/ticket-watch。
+#   启动时注册表缺失 / 不可读且没带 --project → stall.log 记 ERROR registry_missing；
+#   --once 以 exit 2 退出，常驻模式只记一次并继续（注册表可能稍后出现）。
+#
+# 数据卫生：
+#   idle 为负按 0 记、超过 2592000s（30 天）按 2592000 记，各写一行 WARN anomalous_idle；
+#   STALL 行里的 idle= 用钳制后的值。
+#   worker-list 不可用时每轮最多一条 WARN workers_unavailable（票级原因照旧）。
+#   automations list 不可用时每轮一条 WARN automations_unavailable，告警原因降级为原样；
+#   对应扫描 automation 未启用/未找到时，STALL reason 追加「（待评审/待验收/待合并扫描 · <项目> 未启用|未找到）」。
+#   每轮 stderr 里未归类的错误逐行以 ERROR 前缀追加进 stall.log（仍打到 stderr）；
+#   DEFER / dry-run 说明是诊断行，只走 stderr，不进 stall.log。
+#   --once 遇到 critical 失败（如 state / STALL_ALERTS_FILE 不可写）退出码非 0。
+#
 # 判定（阈值优先级：env > stall.conf > 默认）：
 #   in-progress       期待 dev worker/会话  STALL_PROGRESS_SECONDS / progress_seconds（默认 600）
 #   in-review         期待 review 会话/锁   STALL_REVIEW_SECONDS   / review_seconds（默认 600）
@@ -55,6 +74,9 @@
 #   STALL_NOW            epoch 秒，测试/手工用（缺省 date +%s）；固定后不等待真实时间即可验证冷却
 #   SCAN_CLAIM_TTL_SECONDS 锁新鲜度 TTL（默认 720）
 set -uo pipefail
+# fd 3 = 真实 stderr：DEFER / dry-run 说明这类诊断行走 fd 3，不被「错误收编」逻辑当成 ERROR。
+exec 3>&2
+CRITICAL=0
 
 ORCA="${ORCA_CLI:-orca}"
 REGISTRY="${ORCA_BOT_PROJECTS:-$HOME/.orca/bot-projects.md}"
@@ -147,11 +169,36 @@ th_pick STALL_DEV_SECONDS "${STALL_DEV_SECONDS:-}" dev_seconds 600; TH_DEV="$RES
 th_pick STALL_MERGE_SECONDS "${STALL_MERGE_SECONDS:-}" merge_seconds 900; TH_MERGE="$RESOLVED"
 th_pick STALL_RENOTIFY_SECONDS "${STALL_RENOTIFY_SECONDS:-}" renotify_seconds 900; RENOTIFY="$RESOLVED"
 
+# 诊断行（DEFER / dry-run 说明）：只走真实 stderr，不进 stall.log。
+diag() { printf '%s\n' "$*" >&3; }
+
+# 显式错误：stall.log 记一行 ERROR，stderr 同时保留；标记本轮 critical 让 --once 退出非 0。
+error_line() {
+  CRITICAL=1
+  log_line "ERROR $*"
+  printf 'ERROR %s\n' "$*" >&3
+}
+
 project_list() {
   local slug path
   if [ "${#PROJECTS[@]}" -gt 0 ]; then printf '%s\n' "${PROJECTS[@]}"; return; fi
   [ -f "$REGISTRY" ] || return 0
-  awk -F'|' '/^\|/ { slug=$2; path=$3; gsub(/^[ \t]+|[ \t]+$/, "", slug); gsub(/^[ \t]+|[ \t]+$/, "", path); if (slug != "" && slug != "slug" && path ~ /^\//) print path }' "$REGISTRY"
+  while IFS=$'\t' read -r slug path; do
+    if [ ! -d "$path" ]; then
+      [ "$DRY" -eq 1 ] && diag "SKIP registry_path_missing project=$slug path=$path"
+      continue
+    fi
+    printf '%s\n' "$path"
+  done < <(awk -F'|' '/^\|/ { slug=$2; path=$3; gsub(/^[ \t]+|[ \t]+$/, "", slug); gsub(/^[ \t]+|[ \t]+$/, "", path); if (slug != "" && slug != "slug" && path ~ /^\//) print slug"\t"path }' "$REGISTRY")
+}
+
+registry_gate() {
+  [ "${#PROJECTS[@]}" -gt 0 ] && return 0
+  if [ ! -f "$REGISTRY" ] || [ ! -r "$REGISTRY" ]; then
+    error_line "registry_missing path=$REGISTRY"
+    return 1
+  fi
+  return 0
 }
 
 # 一次 worker-list，输出「项目目录名<TAB>worktree 名」；失败时返回 1（调用方降级）。
@@ -173,6 +220,44 @@ for w in workers:
     if len(parts) >= 2:
         print(parts[-2] + "\t" + parts[-1])
 ' 2>/dev/null
+}
+
+# 一次 automations list，输出「name<TAB>enabled(1/0)」；失败返回 1（调用方降级）。
+automations_snapshot() {
+  local json
+  json="$("$ORCA" automations list --json 2>/dev/null)" || return 1
+  printf '%s' "$json" | python3 -c '
+import json, sys
+try:
+    autos = json.load(sys.stdin)["result"]["automations"]
+except Exception:
+    raise SystemExit(1)
+if not isinstance(autos, list):
+    raise SystemExit(1)
+for a in autos:
+    name = (a.get("name") or "").replace("\t", " ").replace("\n", " ")
+    if not name:
+        continue
+    print(name + "\t" + ("1" if a.get("enabled") is True else "0"))
+' 2>/dev/null
+}
+
+# 对应扫描 automation 未启用/未找到时给告警原因补一句；空输出表示无需补充。
+automation_note() { # <auto_file> <status> <project-name>
+  local file="$1" st="$2" slug="$3" label
+  case "$st" in
+    in-review) label="待评审扫描" ;;
+    review-approved) label="待验收扫描" ;;
+    ready-to-merge) label="待合并扫描" ;;
+    *) return 0 ;;
+  esac
+  awk -F'\t' -v label="$label" -v slug="$slug" '
+    $1 == label " · " slug { found=1; if ($2 != "1") disabled=1 }
+    END {
+      if (disabled) printf "（%s · %s 未启用）", label, slug
+      else if (!found) printf "（%s · %s 未找到）", label, slug
+    }
+  ' "$file"
 }
 
 # 锁是否新鲜（只读）：round.json heartbeat，否则 started，再否则不新鲜。
@@ -240,9 +325,13 @@ alerts_first() { awk -F'\t' -v k="$1" '$1==k {print $2; exit}' "$ALERTS_FILE" 2>
 # 保证某 key 在 alerts 里；已存在则不重复写（first 保持原值）。
 alerts_ensure() { # <key> <first>
   [ "$DRY" -eq 0 ] || return 0
-  [ -f "$ALERTS_FILE" ] || { mkdir -p "$(dirname "$ALERTS_FILE")" 2>/dev/null || true; : >"$ALERTS_FILE"; }
+  if [ ! -f "$ALERTS_FILE" ]; then
+    mkdir -p "$(dirname "$ALERTS_FILE")" 2>/dev/null || true
+    : >"$ALERTS_FILE" 2>/dev/null || { error_line "alerts_unwritable path=$ALERTS_FILE"; return 1; }
+  fi
   if awk -F'\t' -v k="$1" '$1==k {found=1} END {exit !found}' "$ALERTS_FILE"; then return 0; fi
-  printf '%s\t%s\n' "$1" "$2" >>"$ALERTS_FILE"
+  printf '%s\t%s\n' "$1" "$2" >>"$ALERTS_FILE" 2>/dev/null \
+    || { error_line "alerts_unwritable path=$ALERTS_FILE"; return 1; }
 }
 
 # 本票在 alerts 里的所有 key（key 首两段 = project|rel）。
@@ -317,6 +406,7 @@ handle_watched_ticket() { # <project> <pname> <rel> <status> <age> <handoff> <re
       return 0
     fi
     log_line "STALL project=$pname ticket=$rel status=$st idle=${age}s reason=$reason hint=唤醒 ${want} 或收口"
+    alerts_del_ticket "$project" "$rel"
     alerts_ensure "$key" "$at"
     cool_set "$project" "$rel" "$st" "$at" "$at" "$age"
     notify_stall "$pname" "$rel" "$st" "$age" "$reason" "唤醒 ${want} 或收口"
@@ -340,8 +430,9 @@ handle_watched_ticket() { # <project> <pname> <rel> <status> <age> <handoff> <re
   fi
   case "$llast" in '' | *[!0-9]*) llast=0 ;; esac
   if [ $((at - llast)) -ge "$RENOTIFY" ]; then
-    # 冷却到期：重报一次，first_seen 不变。
+    # 冷却到期：重报一次，first_seen 不变（reason 变化时替换旧 key，避免同票挂两条）。
     log_line "STALL project=$pname ticket=$rel status=$st idle=${age}s reason=$reason hint=唤醒 ${want} 或收口"
+    alerts_del_ticket "$project" "$rel"
     alerts_ensure "$key" "$lfirst"
     cool_set "$project" "$rel" "$st" "$lfirst" "$at" "$age"
     notify_stall "$pname" "$rel" "$st" "$age" "$reason" "唤醒 ${want} 或收口"
@@ -350,7 +441,8 @@ handle_watched_ticket() { # <project> <pname> <rel> <status> <age> <handoff> <re
   fi
   # 同票同状态、冷却内：只更新观测，不写 STALL、不 notify，诊断走 stderr。
   printf 'DEFER project=%s ticket=%s status=%s waited=%ss cooldown=%ss\n' \
-    "$pname" "$rel" "$st" $((at - llast)) "$RENOTIFY" >&2
+    "$pname" "$rel" "$st" $((at - llast)) "$RENOTIFY" >&3
+  alerts_del_ticket "$project" "$rel"
   alerts_ensure "$key" "$lfirst"
   cool_set "$project" "$rel" "$st" "$lfirst" "$llast" "$age"
   return 0
@@ -375,17 +467,29 @@ recover_ticket() { # <project> <pname> <rel> <keep|del> [fallback_status]
 
 # 主巡检：每张票每轮归入 STALL / DEFER / PAUSED / RECOVERED。返回本轮新告警数。
 scan_once() {
-  local workers_ok=1 workers_file obs_file present_file cand_file cool_dir
-  local NOW pname project f rel st age handoff reason want th wtnum
+  local workers_ok=1 autos_ok=1 workers_file autos_file obs_file present_file cand_file cool_dir
+  local NOW pname project f rel st age mtime handoff reason want th wtnum note
   local cproject crel cpname obs ostatus oage oth
   workers_file="$(mktemp "${TMPDIR:-/tmp}/stall-workers.XXXXXX")"
+  autos_file="$(mktemp "${TMPDIR:-/tmp}/stall-autos.XXXXXX")"
   obs_file="$(mktemp "${TMPDIR:-/tmp}/stall-obs.XXXXXX")"
   present_file="$(mktemp "${TMPDIR:-/tmp}/stall-present.XXXXXX")"
   cand_file="$(mktemp "${TMPDIR:-/tmp}/stall-cand.XXXXXX")"
   cool_dir="$(dirname "$COOLDOWN_FILE")"
   mkdir -p "$cool_dir" 2>/dev/null || true
   COOL_WORK="$(mktemp "$cool_dir/.stall-cooldown.XXXXXX" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/stall-cooldown.XXXXXX")"
-  if workers_snapshot >"$workers_file"; then workers_ok=1; else workers_ok=0; fi
+  if workers_snapshot >"$workers_file"; then
+    workers_ok=1
+  else
+    workers_ok=0
+    log_line "WARN workers_unavailable reason=worker-list 失败，仅按 mtime"
+  fi
+  if automations_snapshot >"$autos_file"; then
+    autos_ok=1
+  else
+    autos_ok=0
+    log_line "WARN automations_unavailable reason=automations list 失败，告警原因不含 automation 状态"
+  fi
   cool_load
   NOW="$(now)"
   NEW_ALERTS=0
@@ -397,7 +501,16 @@ scan_once() {
     for f in "$project"/.scratch/*/issues/*.md; do
       rel="${f#"$project"/}"
       st="$(grep -m1 -E '^\*\*Status:\*\*' "$f" 2>/dev/null | sed -E 's/^\*\*Status:\*\*[[:space:]]*//; s/[[:space:]]*$//')"
-      age=$(( NOW - $(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo "$NOW") ))
+      mtime="$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo "$NOW")"
+      case "$mtime" in '' | *[!0-9]*) mtime="$NOW" ;; esac
+      age=$(( NOW - mtime ))
+      if [ "$age" -lt 0 ]; then
+        log_line "WARN anomalous_idle project=$pname ticket=$rel raw=${age}s clamped=0s"
+        age=0
+      elif [ "$age" -gt 2592000 ]; then
+        log_line "WARN anomalous_idle project=$pname ticket=$rel raw=${age}s clamped=2592000s"
+        age=2592000
+      fi
       handoff=0
       reason=""
       want=""
@@ -423,6 +536,14 @@ scan_once() {
         *) th="" ;;
       esac
       [ "$handoff" -eq 1 ] && reason="接手方在场"
+      if [ "$handoff" -eq 0 ] && [ "$autos_ok" -eq 1 ]; then
+        case "$st" in
+          in-review | review-approved | ready-to-merge)
+            note="$(automation_note "$autos_file" "$st" "$pname")"
+            [ -n "$note" ] && reason="${reason}${note}"
+            ;;
+        esac
+      fi
       printf '%s\t%s\t%s\t%s\t%s\n' "$project" "$rel" "$st" "$age" "${th:-}" >>"$obs_file"
       [ -n "$th" ] || continue
       [ "$age" -ge "$th" ] || continue
@@ -469,24 +590,45 @@ scan_once() {
 
   if [ "$DRY" -eq 0 ]; then
     if [ ! -f "$COOLDOWN_FILE" ] || ! cmp -s "$COOL_WORK" "$COOLDOWN_FILE"; then
-      mv "$COOL_WORK" "$COOLDOWN_FILE" 2>/dev/null || true
+      mv "$COOL_WORK" "$COOLDOWN_FILE" 2>/dev/null || error_line "cooldown_write path=$COOLDOWN_FILE"
     fi
     rm -f "$COOL_WORK"
   else
     rm -f "$COOL_WORK"
   fi
-  rm -f "$workers_file" "$obs_file" "$present_file" "$cand_file"
+  rm -f "$workers_file" "$autos_file" "$obs_file" "$present_file" "$cand_file"
   return "$NEW_ALERTS"
 }
 
+# 跑一轮：scan_once 的 stderr 收进临时文件，非空则逐行以 ERROR 前缀落 stall.log，
+# 同时仍打到真实 stderr（常驻进程的 stall.out 不丢）。
+run_round() {
+  local err_file rc line
+  err_file="$(mktemp "${TMPDIR:-/tmp}/stall-stderr.XXXXXX")"
+  scan_once 2>"$err_file"
+  rc=$?
+  if [ -s "$err_file" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      log_line "ERROR $line"
+    done <"$err_file"
+    cat "$err_file" >&3
+  fi
+  rm -f "$err_file"
+  return "$rc"
+}
+
 if [ "$ONCE" -eq 1 ]; then
-  scan_once
+  registry_gate || exit 2
+  run_round
+  [ "$CRITICAL" -eq 0 ] || exit 1
   exit 0
 fi
 
+registry_gate || true
 log_line "停滞巡检启动：每 ${INTERVAL}s 一轮，项目 $(project_list | wc -l | tr -d ' ') 个，dry-run=${DRY}，notify=${STALL_NOTIFY_CMD:-none}（超时 ${NOTIFY_TIMEOUT}s），阈值 progress=${TH_PROGRESS}s review=${TH_REVIEW}s qa=${TH_QA}s dev=${TH_DEV}s merge=${TH_MERGE}s（env > conf > 默认；conf=${CONF}），冷却=${RENOTIFY}s"
 trap 'log_line "收到退出信号，停止巡检"; exit 0' INT TERM
 while :; do
-  scan_once
+  run_round
   sleep "$INTERVAL"
 done

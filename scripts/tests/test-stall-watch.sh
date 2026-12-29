@@ -9,6 +9,8 @@
 #   7 同票冷却账本 stall-cooldown.tsv：冷却内抑制/到期重报/状态变化立即告警/轮换/非法行
 #   8 PAUSED / RECOVERED 状态机：接手方在场只记 PAUSED；票消失/出巡检才清账本
 #   9 升级兼容：账本缺失但 alerts 已有 key → 补账本不补通知
+#  10 数据卫生：注册表不存在的路径跳过、注册表缺失 ERROR/exit 2、idle 钳制、自身错误落 stall.log
+#  11 扫描 automation 未启用/未找到/列表失败带进 STALL reason；reason 变化替换 alerts key
 #
 # 用法：./scripts/tests/test-stall-watch.sh
 set -uo pipefail
@@ -57,6 +59,13 @@ if [ "${1:-}" = orchestration ] && [ "${2:-}" = worker-list ]; then
   printf '%s\n' "$json"
   exit 0
 fi
+if [ "${1:-}" = automations ] && [ "${2:-}" = list ]; then
+  [ "${STUB_AUTOMATIONS_FAIL:-0}" = 1 ] && { echo "boom" >&2; exit 1; }
+  json="${STUB_AUTOMATIONS_JSON:-}"
+  [ -n "$json" ] || json='{"result":{"automations":[{"name":"待评审扫描 · proj","enabled":true},{"name":"待验收扫描 · proj","enabled":true},{"name":"待合并扫描 · proj","enabled":true}]}}'
+  printf '%s\n' "$json"
+  exit 0
+fi
 exit 9
 STUB
   chmod +x "$B/orca"
@@ -90,7 +99,7 @@ SH
   case "$STALL_COOLDOWN_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_COOLDOWN_FILE 不在临时目录：$STALL_COOLDOWN_FILE" >&2; exit 2 ;; esac
   export STUB_NOTIFY_LOG="$d/notify-calls.log"
   export STALL_PROGRESS_SECONDS=60 STALL_REVIEW_SECONDS=60 STALL_QA_SECONDS=60 STALL_DEV_SECONDS=60 STALL_MERGE_SECONDS=60
-  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS STALL_CONF
+  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STUB_AUTOMATIONS_FAIL STUB_AUTOMATIONS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS STALL_CONF
   printf '\n--- %s ---\n' "$CASE"
 }
 
@@ -109,6 +118,15 @@ run_once() {
   OUT="$(bash "$STALL" --once --project "$P" "$@" 2>&1)"
   RC=$?
 }
+# 默认扫描（走注册表，不带 --project）。
+run_registry() { # <registry-file> [额外参数]
+  local reg="$1"
+  shift
+  OUT="$(bash "$STALL" --once --registry "$reg" "$@" 2>&1)"
+  RC=$?
+}
+# 不带 --project 也不带 --registry：走默认 $HOME/.orca/bot-projects.md。
+run_no_project() { OUT="$(bash "$STALL" --once 2>&1)"; RC=$?; }
 has() { case "$OUT" in *"$1"*) ok "$2" ;; *) bad "$2" "输出没有：$1（${OUT}）" ;; esac; }
 hasnt() { case "$OUT" in *"$1"*) bad "$2" "不该出现：$1" ;; *) ok "$2" ;; esac; }
 
@@ -532,6 +550,151 @@ run_at $((T + 44))
 [ "$(stall_count)" = 1 ] && ok 'env=45 压过 conf=30：44s 内不重报' || bad 'env=45 压过 conf=30：44s 内不重报' "$(stall_count)"
 run_at $((T + 45))
 [ "$(stall_count)" = 2 ] && ok 'env=45 生效：45s 重报' || bad 'env=45 生效：45s 重报' "$(stall_count)"
+
+# ---- 数据卫生 + automation 原因（票 03） ----
+section '31. 默认扫描（注册表）：不存在的路径跳过；显式 --project 未登记仍巡检'
+new_case 'registry-skip-missing-dir'
+ticket 01-a in-progress
+REG="$WORK/$CASE/registry.md"
+{
+  printf '| slug | path | remote | default_branch |\n'
+  printf '|---|---|---|---|\n'
+  printf '| proj | %s | r | main |\n' "$P"
+  printf '| ghost | %s | r | main |\n' "$WORK/$CASE/no-such-dir"
+} >"$REG"
+run_registry "$REG"
+[ "$RC" = 0 ] && ok '注册表含不存在路径不崩（rc=0）' || bad '注册表含不存在路径不崩（rc=0）' "rc=$RC"
+has 'STALL project=proj' '注册表里的真实项目照常巡检'
+run_registry "$REG" --dry-run
+has 'SKIP registry_path_missing project=ghost' '--dry-run 在 stderr 说明跳过一行'
+rm -f "$STALL_ALERTS_FILE" "$STALL_COOLDOWN_FILE" "$STALL_LOG"
+run_once
+has 'STALL project=proj' '显式 --project 未登记仍巡检'
+
+section '32. 注册表缺失且未带 --project：ERROR registry_missing，--once exit 2'
+new_case 'registry-missing'
+ticket 01-a in-progress
+run_no_project
+[ "$RC" = 2 ] && ok '--once 退出码 2' || bad '--once 退出码 2' "rc=$RC"
+has 'ERROR registry_missing path=' 'stderr 含 ERROR registry_missing path='
+grep -q 'ERROR registry_missing path=.*bot-projects.md' "$STALL_LOG" 2>/dev/null \
+  && ok 'stall.log 落了 ERROR registry_missing' || bad 'stall.log 落了 ERROR registry_missing' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+hasnt 'STALL project=' '注册表缺失时不巡检出 STALL'
+
+section '33. 未来 mtime：按 0 记、不 STALL、WARN anomalous_idle'
+new_case 'age-future'
+ticket 01-a in-progress
+set_mtime "$P/.scratch/demo/issues/01-a.md" $(( $(date +%s) + 3600 ))
+run_once
+hasnt 'STALL project=' '未来 mtime 不 STALL'
+grep -qE 'WARN anomalous_idle project=proj ticket=\.scratch/demo/issues/01-a\.md raw=-[0-9]+s clamped=0s' "$STALL_LOG" 2>/dev/null \
+  && ok 'WARN 记 raw 负值与 clamped=0s' || bad 'WARN 记 raw 负值与 clamped=0s' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+
+section '34. mtime=0：钳到 2592000s、仍 STALL、WARN 记原始值'
+new_case 'age-clamp-max'
+ticket 01-a in-progress
+run_once
+has 'STALL project=proj ticket=.scratch/demo/issues/01-a.md status=in-progress idle=2592000s' 'STALL 行用钳制后的 idle'
+grep -qE 'WARN anomalous_idle project=proj ticket=\.scratch/demo/issues/01-a\.md raw=[0-9]+s clamped=2592000s' "$STALL_LOG" 2>/dev/null \
+  && ok 'WARN 记 raw 与 clamped=2592000s' || bad 'WARN 记 raw 与 clamped=2592000s' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+
+section '35. 不可写 STALL_ALERTS_FILE：stall.log 有 ERROR、--once 退出码非 0'
+new_case 'alerts-unwritable'
+ticket 01-a in-progress
+mkdir -p "$WORK/$CASE/ro"
+chmod a-w "$WORK/$CASE/ro"
+export STALL_ALERTS_FILE="$WORK/$CASE/ro/stall-alerts.tsv"
+run_once
+[ "$RC" -ne 0 ] && ok '退出码非 0' || bad '退出码非 0' "rc=$RC"
+grep -q 'ERROR alerts_unwritable' "$STALL_LOG" 2>/dev/null \
+  && ok 'stall.log 有 ERROR alerts_unwritable' || bad 'stall.log 有 ERROR alerts_unwritable' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+chmod u+w "$WORK/$CASE/ro"
+
+section '36. worker-list 失败：每轮最多一条 WARN workers_unavailable'
+new_case 'workers-warn-once'
+ticket 01-a in-progress
+ticket 02-b in-progress
+export STUB_ORCA_FAIL=1
+run_once
+WARN_N="$(grep -c 'WARN workers_unavailable' "$STALL_LOG" 2>/dev/null || true)"
+[ "${WARN_N:-0}" = 1 ] && ok '每轮只 1 条 WARN（两张票）' || bad '每轮只 1 条 WARN（两张票）' "实际 ${WARN_N:-0} 行"
+[ "$(stall_count)" = 2 ] && ok '两张票仍按 mtime 告警' || bad '两张票仍按 mtime 告警' "$(stall_count)"
+has 'reason=worker-list 不可用，仅按 mtime' '票级原因不变'
+
+section '37. 扫描 automation 未启用：reason / alerts key / notify 带上（review/QA/merge）'
+new_case 'automation-disabled-review'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+export STUB_AUTOMATIONS_JSON='{"result":{"automations":[{"name":"待评审扫描 · proj","enabled":false},{"name":"待验收扫描 · proj","enabled":true},{"name":"待合并扫描 · proj","enabled":true}]}}'
+ticket 01-a in-review
+run_once
+has 'reason=无活跃 review 锁（待评审扫描 · proj 未启用）' 'review STALL reason 带未启用'
+grep -q '无活跃 review 锁（待评审扫描 · proj 未启用）' "$STALL_ALERTS_FILE" 2>/dev/null \
+  && ok 'alerts key 带未启用' || bad 'alerts key 带未启用' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+grep -q 'reason=无活跃 review 锁（待评审扫描 · proj 未启用）' "$STUB_NOTIFY_LOG" 2>/dev/null \
+  && ok 'notify STALL_REASON 带未启用' || bad 'notify STALL_REASON 带未启用' "$(cat "$STUB_NOTIFY_LOG" 2>/dev/null)"
+
+new_case 'automation-disabled-qa'
+export STUB_AUTOMATIONS_JSON='{"result":{"automations":[{"name":"待评审扫描 · proj","enabled":true},{"name":"待验收扫描 · proj","enabled":false},{"name":"待合并扫描 · proj","enabled":true}]}}'
+ticket 01-a review-approved
+run_once
+has 'reason=无活跃 QA 锁（待验收扫描 · proj 未启用）' 'QA STALL reason 带未启用'
+
+new_case 'automation-disabled-merge'
+export STUB_AUTOMATIONS_JSON='{"result":{"automations":[{"name":"待评审扫描 · proj","enabled":true},{"name":"待验收扫描 · proj","enabled":true},{"name":"待合并扫描 · proj","enabled":false}]}}'
+ticket 01-a ready-to-merge
+run_once
+has 'reason=无活跃 merge 锁（待合并扫描 · proj 未启用）' 'merge STALL reason 带未启用'
+
+section '38. 扫描 automation 启用或未找到：启用不加后缀，找不到标注未找到'
+new_case 'automation-enabled'
+ticket 01-a review-approved
+run_once
+has 'reason=无活跃 QA 锁 hint=' '启用时 reason 保持原样'
+hasnt '未启用' '启用时不带未启用'
+new_case 'automation-missing'
+export STUB_AUTOMATIONS_JSON='{"result":{"automations":[]}}'
+ticket 01-a in-review
+run_once
+has 'reason=无活跃 review 锁（待评审扫描 · proj 未找到）' '未找到时 reason 标注未找到'
+
+section '39. automations list 失败：WARN 一次、降级原 reason、不崩'
+new_case 'automations-unavailable'
+ticket 01-a in-review
+ticket 02-b review-approved
+export STUB_AUTOMATIONS_FAIL=1
+run_once
+[ "$RC" = 0 ] && ok '退出码 0（不崩）' || bad '退出码 0（不崩）' "rc=$RC"
+[ "$(grep -c 'WARN automations_unavailable' "$STALL_LOG" 2>/dev/null || true)" = 1 ] \
+  && ok '每轮只 1 条 WARN automations_unavailable' || bad '每轮只 1 条 WARN automations_unavailable' "$(grep -c 'WARN automations_unavailable' "$STALL_LOG" 2>/dev/null)"
+has 'reason=无活跃 review 锁 hint=' 'review 降级为原 reason'
+has 'reason=无活跃 QA 锁 hint=' 'QA 降级为原 reason'
+hasnt '未启用' '失败时不带未启用'
+
+section '40. reason 变化（automation 被禁用）：冷却到期替换旧 alerts key，不双挂'
+new_case 'automation-reason-changes-key'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+ticket 01-a in-review
+T=3500000
+run_at "$T"
+[ "$(grep -c '01-a.md' "$STALL_ALERTS_FILE" 2>/dev/null)" = 1 ] && ok '初始只有 1 条 alerts key' || bad '初始只有 1 条 alerts key' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+export STUB_AUTOMATIONS_JSON='{"result":{"automations":[{"name":"待评审扫描 · proj","enabled":false}]}}'
+run_at $((T + 60))
+[ "$(grep -c '01-a.md' "$STALL_ALERTS_FILE" 2>/dev/null)" = 1 ] && ok 'reason 变化后冷却内仍只有 1 条 key' || bad 'reason 变化后冷却内仍只有 1 条 key' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+grep -q '未启用' "$STALL_ALERTS_FILE" 2>/dev/null && ok 'key 已更新为带未启用' || bad 'key 已更新为带未启用' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+[ "$(alerts_field 01-a)" = "$T" ] && ok 'key 更新后 first 保持' || bad 'key 更新后 first 保持' "$(alerts_field 01-a)"
+run_at $((T + 960))
+[ "$(grep -c '01-a.md' "$STALL_ALERTS_FILE" 2>/dev/null)" = 1 ] && ok '冷却到期重报后仍只有 1 条 key' || bad '冷却到期重报后仍只有 1 条 key' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+has 'reason=无活跃 review 锁（待评审扫描 · proj 未启用）' '重报 reason 带未启用'
+
+new_case 'automation-reason-changes-key-no-ledger'
+ticket 01-a in-review
+T=3600000
+run_at "$T"
+export STUB_AUTOMATIONS_JSON='{"result":{"automations":[{"name":"待评审扫描 · proj","enabled":false}]}}'
+rm -f "$STALL_COOLDOWN_FILE"
+run_at $((T + 60))
+[ "$(grep -c '01-a.md' "$STALL_ALERTS_FILE" 2>/dev/null)" = 1 ] && ok '账本缺失且 reason 变化仍只有 1 条 key' || bad '账本缺失且 reason 变化仍只有 1 条 key' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
+grep -q '未启用' "$STALL_ALERTS_FILE" 2>/dev/null && ok '账本缺失时 key 也更新为带未启用' || bad '账本缺失时 key 也更新为带未启用' "$(cat "$STALL_ALERTS_FILE" 2>/dev/null)"
 
 if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
   ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'
