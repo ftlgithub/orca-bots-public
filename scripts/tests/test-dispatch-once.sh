@@ -5,7 +5,9 @@
 #   - --dry-run 只打印计划与 prompt，不建 run/task/worktree/worker，不 claim
 #   - 正常路径的调用顺序与参数（worktree 分支/base、worker-start 的 task/worktree/model）
 #   - Worktree 字段写进票面、claim 被调用、dev 锁被释放、映射落盘
-#   - 幂等：已有 MR / 已有同名 worker / worker 满员 → 跳过且零副作用
+#   - 幂等：已有 MR / 已有同名 worker → 跳过且零副作用
+#   - plan 闸门：共享解析的结论行（dev_wip/src/hold/workers/global）与是否真的派工
+#   - 闸门 fail-open 只剩脚本缺失 / 用法错误
 #
 # 用法：./scripts/tests/test-dispatch-once.sh
 set -uo pipefail
@@ -68,7 +70,13 @@ SH
 #!/usr/bin/env bash
 echo "orca $*" >>"$STUB_LOG"
 case "$*" in
-  *worker-list*) printf '{"result":{"workers":%s}}\n' "${STUB_WORKERS:-[]}" ;;
+  *worker-list*)
+    if [ -n "${STUB_WORKERS_RAW:-}" ]; then
+      printf '%s\n' "$STUB_WORKERS_RAW"
+    else
+      printf '{"result":{"workers":%s}}\n' "${STUB_WORKERS:-[]}"
+    fi
+    ;;
   *"run-create"*) printf '{"ok":true,"result":{"run":{"id":"run_test"}}}\n' ;;
   *"task-create"*) printf '{"ok":true,"result":{"task":{"id":"task_test"}}}\n' ;;
   *"worktree create"*) printf '{"ok":true,"result":{"worktree":{"path":"%s"}}}\n' "$STUB_WT" ;;
@@ -108,7 +116,7 @@ T
   export STUB_LOG STUB_WT STUB_WORKERS='[]' ORCA_CLI="$BIN/orca" SCAN_CLAIM="$BIN/scan-claim.sh" \
     BOT_PROJECTS="$d/registry.md" HOME="$d/home" DEV_MAX_WORKERS=2
   unset PORTFOLIO_PLAN PORTFOLIO_OVERRIDE PORTFOLIO_DIR PLAN_GATE_NOW MODEL_CONFIG
-  unset STUB_RELEASE_FAIL STUB_ROUND
+  unset STUB_RELEASE_FAIL STUB_ROUND STUB_WORKERS_RAW PLAN_GATE_BIN
   OUT=""
   printf '\n--- %s ---\n' "$CASE"
 }
@@ -237,13 +245,16 @@ expect_rc 0 '跳过时退出 0'
 has '已有 MR' '说明跳过原因'
 not_logged 'worktree create' '不建 worktree'
 
-section '4. 满员就跳过'
+section '4. 项目桶满员：plan-gate 拦截，不建 worktree'
 new_case 'workers-full'
-STUB_WORKERS='[{"liveness":"live"},{"liveness":"live"}]'
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/proj/01-x"},{"liveness":"live","workspace":"u::/w/workspaces/proj/02-y"}]'
 run_all demo/01 --repo "$P"
 expect_rc 0 '满员跳过退出 0'
-has 'worker 在跑（上限 2）' '说明满员'
+has 'plan-gate 拦截' '说明被 plan 闸门拦住'
+has 'plan-gate: proj dev_wip=2 src=default (hold=no, workers=2, global=unlimited) → block' '闸门行：默认 2 / workers=2 / unlimited'
 not_logged 'worktree create' '不建 worktree'
+not_logged 'worker-start' '不起 worker'
+not_logged 'ticket claim' '不 claim 票'
 
 section '5. 找不到票 / 非 ready 票'
 new_case 'guards'
@@ -254,28 +265,26 @@ run_all demo/01 --repo "$P"
 expect_rc 0 '非 ready 票跳过'
 has '只派 ready-for-agent' '说明原因'
 
-section '6. Plan 闸门（只读）：dev_wip=0 无在跑放行 / 有在跑仍拦，过期 fail-open，hold 拦截'
+section '6. Plan 闸门（只读）：共享解析的结论行 + 是否真的派工'
 new_case 'plan-wip-zero-proceed'
 NOWT="$(date +%s)"
 printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 0 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
 export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
 run_all demo/01 --repo "$P"
-expect_rc 0 'dev_wip=0 且 in-progress=0：按默认容量放行（不自锁）'
-has 'plan-gate: proj dev_wip=0 (hold=no, in-progress=0) → proceed' '输出 plan-gate 行（dev_wip=0，proceed）'
-hasnt 'plan-gate 拦截' '不被 plan 闸门拦截'
+expect_rc 0 'plan dev_wip=0 且无活跃 worker：按默认容量放行（不自锁）'
+has 'plan-gate: proj dev_wip=0 src=plan (hold=no, workers=0, global=unlimited) → proceed' 'proceed 行含 src/workers/global'
+has '软满员' '诊断说明软满员'
 logged 'worktree create' '放行后正常建 worktree'
 logged 'worker-start' '放行后正常起 worker'
 
 new_case 'plan-wip-zero-busy'
 NOWT="$(date +%s)"
-printf '# 02: 在跑\n\n**Status:** in-progress\n' > "$P/.scratch/demo/issues/02-busy.md"
-git -C "$P" add -A; git -C "$P" commit -qm fixture-busy
 printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 0 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
 export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/proj/02-busy"}]'
 run_all demo/01 --repo "$P"
-expect_rc 0 'dev_wip=0 且已有 in-progress：拦截时跳过退出 0'
-has 'plan-gate 拦截' '说明被 plan 闸门拦住'
-has 'plan-gate: proj dev_wip=0 (hold=no, in-progress=1) → block' '输出 plan-gate 行含 hold/in-progress 数字'
+expect_rc 0 'plan dev_wip=0 且已有活跃 worker：拦截时跳过退出 0'
+has 'plan-gate: proj dev_wip=0 src=plan (hold=no, workers=1, global=unlimited) → block' 'block 行含 workers=1'
 not_logged 'worktree create' '不建 worktree'
 not_logged 'worker-start' '不起 worker'
 not_logged 'ticket claim' '不 claim 票'
@@ -285,10 +294,36 @@ new_case 'plan-expired'
 NOWT="$(date +%s)"
 printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 0 |\n' "$((NOWT - 60))" > "$WORK/$CASE/plan.md"
 export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/proj/01-a"},{"liveness":"live","workspace":"u::/w/workspaces/proj/02-b"}]'
 run_all demo/01 --repo "$P"
-expect_rc 0 '过期 plan fail-open 正常派工'
-has 'fail-open' '输出 fail-open 原因'
-logged 'orca orchestration run-create' 'fail-open 后正常建 run'
+expect_rc 0 '过期 plan 不再 fail-open：按默认 2 拦住时跳过退出 0'
+has 'plan-gate: proj dev_wip=2 src=default (hold=no, workers=2, global=unlimited) → block' '过期 plan 行：默认 2 / src=default'
+hasnt 'fail-open' '不再输出 fail-open'
+not_logged 'worktree create' '不建 worktree'
+
+new_case 'plan-missing'
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/proj/01-a"},{"liveness":"live","workspace":"u::/w/workspaces/proj/02-b"}]'
+run_all demo/01 --repo "$P"
+expect_rc 0 'plan 缺失：按默认 2 拦住时跳过退出 0（不因缺失 exit 0）'
+has 'plan-gate: proj dev_wip=2 src=default (hold=no, workers=2, global=unlimited) → block' 'plan 缺失行：src=default / global=unlimited'
+hasnt 'fail-open' 'plan 缺失不 fail-open'
+not_logged 'worktree create' '不建 worktree'
+
+new_case 'plan-missing-idle'
+run_all demo/01 --repo "$P"
+expect_rc 0 'plan 缺失且无活跃 worker：按默认容量正常派工'
+has 'plan-gate: proj dev_wip=2 src=default (hold=no, workers=0, global=unlimited) → proceed' 'proceed 行 src=default'
+logged 'worktree create' '默认容量下正常建 worktree'
+
+new_case 'plan-no-row'
+NOWT="$(date +%s)"
+printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | other | 3 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
+export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/proj/01-a"},{"liveness":"live","workspace":"u::/w/workspaces/proj/02-b"}]'
+run_all demo/01 --repo "$P"
+expect_rc 0 'plan 没排到本项目：按默认 2 拦住时跳过退出 0'
+has 'plan-gate: proj dev_wip=2 src=default (hold=no, workers=2, global=unlimited) → block' '无本项目行也走默认 2'
+not_logged 'worktree create' '不建 worktree'
 
 new_case 'plan-hold'
 NOWT="$(date +%s)"
@@ -297,8 +332,95 @@ printf 'hold proj\n' > "$WORK/$CASE/override.md"
 export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
 run_all demo/01 --repo "$P"
 expect_rc 0 'override hold 拦截时跳过退出 0'
-has 'plan-gate: proj dev_wip=2 (hold=yes, in-progress=0) → block' 'hold=yes 写进输出'
+has 'plan-gate: proj dev_wip=2 src=plan (hold=yes, workers=0, global=unlimited) → block' 'hold=yes 写进输出'
 not_logged 'worktree create' 'hold 时不建 worktree'
+
+new_case 'override-wip-block'
+NOWT="$(date +%s)"
+printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 5 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
+printf 'dev_wip proj 2\n' > "$WORK/$CASE/override.md"
+export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/proj/01-a"},{"liveness":"live","workspace":"u::/w/workspaces/proj/02-b"}]'
+run_all demo/01 --repo "$P"
+expect_rc 0 'override dev_wip=2 且已有 2 个活跃 worker：block'
+has 'plan-gate: proj dev_wip=2 src=override (hold=no, workers=2, global=unlimited) → block' 'override 覆盖 plan 5，src=override'
+not_logged 'worktree create' '不建 worktree'
+not_logged 'worker-start' '不起 worker'
+
+new_case 'override-wip-pause'
+NOWT="$(date +%s)"
+printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 2 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
+printf 'dev_wip proj 0\n' > "$WORK/$CASE/override.md"
+export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+run_all demo/01 --repo "$P"
+expect_rc 0 'override dev_wip=0 且无活跃 worker：仍 block'
+has 'plan-gate: proj dev_wip=0 src=override (hold=no, workers=0, global=unlimited) → block' '硬暂停写进结论行'
+has '暂停' '诊断写明暂停'
+not_logged 'worktree create' '暂停时不建 worktree'
+
+new_case 'override-wip-last-line-100'
+NOWT="$(date +%s)"
+printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 1 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
+printf 'dev_wip proj 2\ndev_wip proj 100\n' > "$WORK/$CASE/override.md"
+export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/proj/01-a"},{"liveness":"live","workspace":"u::/w/workspaces/proj/02-b"}]'
+run_all demo/01 --repo "$P"
+expect_rc 0 'override 多行取最后一行（100）：2 个 worker 下放行'
+has 'plan-gate: proj dev_wip=100 src=override (hold=no, workers=2, global=unlimited) → proceed' '值域 0–999：100 按 100'
+logged 'worktree create' '放行后正常建 worktree'
+
+new_case 'global-unlimited'
+NOWT="$(date +%s)"
+printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 2 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
+export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/other/01-a"},{"liveness":"live","workspace":"u::/w/workspaces/other/02-b"},{"liveness":"live","workspace":"u::/w/workspaces/other/03-c"},{"liveness":"live","workspace":"u::/w/workspaces/other/04-d"},{"liveness":"live","workspace":"u::/w/workspaces/other/05-e"},{"liveness":"live","workspace":"u::/w/workspaces/other/06-f"}]'
+run_all demo/01 --repo "$P"
+expect_rc 0 '没写 global_dev_wip：全局 6 个 worker 也不拦本项目'
+has 'plan-gate: proj dev_wip=2 src=plan (hold=no, workers=0, global=unlimited) → proceed' 'global=unlimited'
+logged 'worktree create' '放行后正常建 worktree'
+
+new_case 'global-cap'
+NOWT="$(date +%s)"
+printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 2 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
+printf 'global_dev_wip 9\nglobal_dev_wip 1\n' > "$WORK/$CASE/override.md"
+export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+STUB_WORKERS='[{"liveness":"live","workspace":"u::/w/workspaces/other/01-a"}]'
+run_all demo/01 --repo "$P"
+expect_rc 0 'global_dev_wip 取最后一行=1 且全局已满：block'
+has 'plan-gate: proj dev_wip=2 src=plan (hold=no, workers=0, global=1) → block' '全局满时 block，global=1'
+has '全局已满' '诊断写明全局已满'
+not_logged 'worktree create' '不建 worktree'
+
+new_case 'degraded'
+NOWT="$(date +%s)"
+printf '# 02: 在跑\n\n**Status:** in-progress\n' > "$P/.scratch/demo/issues/02-busy.md"
+git -C "$P" add -A; git -C "$P" commit -qm fixture-busy
+printf '# expires_epoch: %s\n\n| rank | slug | dev_wip |\n|---|---|---|\n| 1 | proj | 2 |\n' "$((NOWT + 3600))" > "$WORK/$CASE/plan.md"
+export PORTFOLIO_PLAN="$WORK/$CASE/plan.md" PLAN_GATE_NOW="$NOWT"
+export STUB_WORKERS_RAW='not json at all'
+run_all demo/01 --repo "$P"
+expect_rc 0 'worker-list 坏 JSON：按 in-progress 近似后放行'
+has 'degraded' '诊断带 degraded'
+has 'plan-gate: proj dev_wip=2 src=plan (hold=no, workers=1, global=unlimited) → proceed' 'workers 用 in-progress=1 近似'
+logged 'worktree create' '放行后正常建 worktree'
+
+section '7. 闸门自身：fail-open 只剩用法错误 / 脚本缺失'
+new_case 'gate-usage'
+OUT="$("$ROOT/dev-butler/scripts/plan-gate.sh" 2>&1)"; RC=$?
+expect_rc 2 '缺参数：用法错误 rc=2'
+has '用法' '带用法提示'
+OUT="$("$ROOT/dev-butler/scripts/plan-gate.sh" "$WORK/no-such-dir" 2>&1)"; RC=$?
+expect_rc 2 '目录不存在：rc=2'
+has '不存在' '说明目录不存在'
+
+new_case 'gate-missing'
+export PLAN_GATE_BIN="$WORK/$CASE/no-plan-gate.sh"
+run_all demo/01 --repo "$P"
+expect_rc 0 '闸门脚本缺失时 fail-open 继续派工'
+has '找不到 plan-gate.sh' '提示脚本缺失'
+has 'fail-open' '标注 fail-open'
+logged 'worktree create' '脚本缺失仍建 worktree'
+unset PLAN_GATE_BIN
 
 printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || { printf '%s\n' "$FAILED"; exit 1; }

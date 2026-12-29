@@ -8,7 +8,7 @@
 > 它做：建 run/task → 建 worktree → 把 prompt 写文件 → 起 worker → 写 `**Worktree:**` → claim → 释放锁 → 记映射。
 > 先 `--dry-run` 看 prompt；失败或需要人工判断（接收检查、owner 确认）时按下面步骤手工做。
 
-**派第一张新票前的自检（Plan 闸门）**：先有 `phases/scan.md`「Plan 闸门」的 `proceed` 结论（`plan-gate: <slug> dev_wip=… → proceed` 或 fail-open 行）。本会话若是直派（owner/item/worker 消息唤醒、没经过 SCAN），先跑那条只读命令自检：`block`（rc=1）就**不 claim 新票、不建 worktree、不起 worker**，按 `phases/done.md` 释放认领锁后结束，汇报里带上 `plan-gate: … → block` 原文。`dispatch-once.sh` 也会在派工前跑同一脚本拦截。闸门只拦新派工，收口 / 返工收口不受影响。
+**派第一张新票前的自检（Plan 闸门）**：先有 `phases/scan.md`「Plan 闸门」的 `proceed` 结论（`plan-gate: <slug> dev_wip=<n> src=<override|plan|default> (hold=<yes|no>, workers=<n>, global=<n|unlimited>) → proceed`），或脚本缺失 / 用法错误的 fail-open 提示（rc=2）。本会话若是直派（owner/item/worker 消息唤醒、没经过 SCAN），先跑那条只读命令自检：`block`（rc=1）就**不 claim 新票、不建 worktree、不起 worker**，按 `phases/done.md` 释放认领锁后结束，汇报里带上 `plan-gate: … → block` 原文。`dispatch-once.sh` 也会在派工前跑同一脚本拦截，并且自己不再比较全局活跃 worker 数。闸门只拦新派工，收口 / 返工收口不受影响。
 
 每票步骤：
 1. 建 worktree（基于仓库 base ref）：

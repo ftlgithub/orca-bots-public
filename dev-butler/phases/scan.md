@@ -35,7 +35,7 @@
 1. `git pull --ff-only` 后从 `.scratch/<slug>/issues` 取候选票：`scripts/ticket.sh next --local .scratch/<slug>/issues`，再 grep `Status: changes-requested` 的返工票。
 2. 逐票检查上面六个条件（含 Design 门禁）。
 3. 得到 frontier；若为空，回一句「当前无就绪票」并停，不要硬造工作。**停之前必须按 `phases/done.md` 释放认领锁**——precheck 已经抢过锁，空跑不放会堵住后面 12 分钟的扫描。
-3b. **Plan 闸门（只读，派新工前必做）**：frontier 非空、准备进入 DISPATCH 前，先跑下面「Plan 闸门」那条只读命令。结论 `block`（退出码 1）→ **不派新工**：不 claim 新票、不建 worktree、不起 worker；按 `phases/done.md` 释放认领锁后结束，汇报里写明 `plan-gate: … → block` 原文。`proceed` / fail-open → 照常进入 DISPATCH。**任何唤醒路径都适用**（automation、worker 完成、owner/item 消息直派）；只拦新派工，收口补偿 / MONITOR / 返工票的收口动作不受影响。
+3b. **Plan 闸门（只读，派新工前必做）**：frontier 非空、准备进入 DISPATCH 前，先跑下面「Plan 闸门」那条只读命令。结论 `block`（退出码 1）→ **不派新工**：不 claim 新票、不建 worktree、不起 worker；按 `phases/done.md` 释放认领锁后结束，汇报里写明 `plan-gate: … → block` 原文。`proceed`、或脚本缺失 / 用法错误的 fail-open（退出码 2）→ 照常进入 DISPATCH。**任何唤醒路径都适用**（automation、worker 完成、owner/item 消息直派）；只拦新派工，收口补偿 / MONITOR / 返工票的收口动作不受影响。
 4. 顺带清理已 `done` 的票留下的 worktree / 本地分支（见下「清理」）。
 
 输出：
@@ -58,15 +58,21 @@ Blocked（2 张）：
 ```bash
 PROJECT="<项目绝对路径>"
 bash "$HOME/.orca/bots/dev-butler/scripts/plan-gate.sh" "$PROJECT"
-echo "rc=$?"   # 0 = proceed（含 fail-open）；1 = block
+echo "rc=$?"   # 0 = proceed；1 = block；2 = 用法错误 / 脚本缺失（fail-open）
 ```
 
 - plan：`${PORTFOLIO_PLAN:-${PORTFOLIO_DIR:-$HOME/.orca/portfolio}/plan.md}`；override 同目录 `override.md`。脚本按 `ORCA_BOT_PROJECTS`（默认 `~/.orca/bot-projects.md`）把项目路径映射成 slug。
-- 判定与 `dev-precheck.sh` 的 `plan_gate` 同口径：
-  - plan 缺失 / 无 `expires_epoch` / 已过期 / 无本项目行 → **放行（fail-open）**，输出 `plan-gate: <slug> fail-open (…)`，记一行即可（绝不让计划文件把流水线卡死）。
-  - override 里 `hold <slug>` 命中，或本项目 `in-progress` 票数 ≥ 表内 `dev_wip` → **block**，输出 `plan-gate: <slug> dev_wip=<n> (hold=<yes|no>, in-progress=<n>) → block`。
+- 判定与 `dev-precheck.sh` 同口径，都取 `scripts/predicates.sh` 的同一份解析：
+  - 有效上限 = override `dev_wip <slug> <n>` > plan 表 `dev_wip` > 默认 `DEV_MAX_WORKERS`（2）；`dev_wip` / `global_dev_wip` 多行取最后一行，值域 0–999。
+  - 项目活跃 worker 按项目桶计数（workspace 父目录名 = slug）；全局上限只认 override 的 `global_dev_wip`，没写 = `unlimited`。
+  - override `dev_wip <slug> 0` = 硬暂停（永远 block）；plan 表 `dev_wip 0` = 软满员（本项目无活跃 worker 时按默认容量放行）；override `hold <slug>` 仍拦截。
+  - plan 缺失 / 无 `expires_epoch` / 已过期 / 无本项目行 / 项目未登记 → 按每项目默认 2 判定（`src=default`、`global=unlimited`、不参与 rank），**不再 fail-open**；`hold` 与 `dev_wip 0` 仍然生效。
+  - worker-list 读不到 / 坏 JSON / 有 worker 解析不出项目 → 本项目桶按 `in-progress` 票数近似（诊断带 `degraded`，宁可少派），全局 worker 数仍用精确值。
+- 结论一行打印到 stdout，诊断（软满员 / 降级 / 全局已满 / 暂停原因）走 stderr：
+  `plan-gate: <slug> dev_wip=<n> src=<override|plan|default> (hold=<yes|no>, workers=<n>, global=<n|unlimited>) → proceed|block`
+- 只有脚本缺失 / 用法错误（退出码 2）才 fail-open：输出一行提示后照常派工。
 - `block` 时：不进入 DISPATCH，按 `phases/done.md` 释放认领锁，汇报里带上那行 `plan-gate: …` 原文。
-- `dispatch-once.sh` 也在派工前调用同一脚本，block 时直接跳过（不建 run/task/worktree/worker、不写票面）。
+- `dispatch-once.sh` 也在派工前调用同一脚本，block 时直接跳过（不建 run/task/worktree/worker、不写票面）；派工脚本自己不再比较全局活跃 worker 数。
 
 ---
 
