@@ -619,6 +619,7 @@ stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.s
   - 卡住却完全没有 `STALL`：查 `stall-cooldown.tsv` 是否有该票（`PAUSED` / idle 回落会保留行，900s 内不再报），以及 `stall-alerts.tsv` 是否还挂着上一条 key。
   - 新 STALL 没通知：先看 `stall.log` 是否有 `NOTIFY fail`（rc=7 类看命令、rc=124 是超时），再看 `stall-notify.last` 是否在 60s 全局窗口内被限频，最后确认常驻进程带 `STALL_NOTIFY_CMD`（启动行 `notify=`）。
   - `STALL` 的 `idle=` 出现 30 天量级：那是钳制值，看同轮 `WARN anomalous_idle` 里的 `raw=` 才是真实 mtime。
+  - 看到 `another instance holds <lock> (pid=N)`：先 `pgrep -fl stall-watch.sh` 与 `cat <lock>/pid`（默认 `~/.orca/ticket-watch/.stall-watch.lock/pid`，可用 `STALL_LOCK_DIR` 覆盖），确认哪个是该留的（带 `STALL_NOTIFY_CMD` 的那个，启动行 `notify=` 非 `none`），杀掉其余的再按上面的命令重启；`WARN stale_lock` 只是接管了残锁，`WARN lock_unavailable` 说明锁目录不可读/不可建（巡检照常，先修 state 目录权限）。
 
   **e2e 必须用临时 state（四件套）**：任何手工验证/单测/e2e 写 state 的命令（`stall-watch.sh`、`stall-notify.sh`）都必须把 `STALL_STATE_DIR` / `STALL_LOG` / `STALL_ALERTS_FILE` / `STALL_COOLDOWN_FILE`（需要时再加 `STALL_CONF`）指向临时目录，**绝不写**生产 `~/.orca/ticket-watch/stall.log` / `stall-alerts.tsv` / `stall-cooldown.tsv` / `stall-notify.last`；否则临时项目的假 key 会留在生产 state，永远等不到 `RECOVERED`、让告警一直挂着。若演示确实要触发真 automation，也在临时 state 下进行，结束后删临时目录；若曾写生产 state，必须用 `done` 票再跑一次 `--once` 触发 `RECOVERED` 清记录。
   ```bash
