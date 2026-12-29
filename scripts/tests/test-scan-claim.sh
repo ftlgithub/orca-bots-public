@@ -220,7 +220,7 @@ setup_dev_precheck() { # worker_count
 if [ "\${1:-}" != "orchestration" ]; then exit 2; fi
 python3 - <<'PY'
 import json
-print(json.dumps({"result": {"workers": [{"liveness": "running"} for _ in range($1)]}}))
+print(json.dumps({"result": {"workers": [{"liveness": "running", "workspace": "u::${PP}/0%d-x" % i} for i in range($1)]}}))
 PY
 EOF
   chmod +x "$DEV_ORCA"
@@ -1288,7 +1288,8 @@ setup_dev_precheck 2
 export DEV_MAX_WORKERS=2
 run_dev_precheck
 expect_rc 1 '满员：precheck 不唤醒'
-expect_out '已有 2 个 worker 在跑' '跳过原因可见'
+expect_out 'dev_wip=2' '跳过原因含有效上限'
+expect_out 'workers=2' '跳过原因含本项目活跃 worker 数'
 expect_lock_absent dev 'worker 闸门不放行时也不 claim'
 expect_eq "$(reader_calls)" 0 'worker 闸门先于读图，不调读取器'
 

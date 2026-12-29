@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dev-precheck.sh 的自检：DAG 门禁 + worker 满员 + claim-stale 兜底。
+# dev-precheck.sh 的自检：DAG 门禁 + 项目桶并发闸门 + claim-stale 兜底。
 #
 # 用临时 repo + 临时 SCAN_CLAIM_DIR + 桩 orca / scan-claim.sh，不碰真实
 # ~/.orca/scan-locks，也不碰真实 ~/.orca/bin。ticket.sh 用仓内真脚本（外面套一层
@@ -9,7 +9,11 @@
 #   - 有 ready-for-agent 可派票 → 调 claim，exit 0
 #   - 只有 blocked 票 → 不调 claim、不建锁、exit 1（门禁跳过）
 #   - blocked 票 + changes-requested 返工票 → 仍调 claim（返工不被吞）
-#   - worker 满员 → 不解析票、不 claim、exit 1
+#   - 本项目桶满员（默认 / plan / override 上限）→ 不解析票、不 claim、exit 1
+#   - A 项目满员不拦 B 项目；全局上限只在 override 写了 global_dev_wip 时生效
+#   - override dev_wip 0 硬暂停 / plan dev_wip 0 软满员不自锁
+#   - plan 缺失 / 过期 / 未排到 / 项目未登记 → 默认 2、全局不封顶、不参与 rank
+#   - unknown>0 或 worker-list 坏 JSON → 本项目桶按 in-progress 近似（degraded）
 #   - 无可派票 + in-progress 超时票 → 只调 claim-stale，exit 跟随其返回
 #   - 多个 .scratch/<slug>/issues 目录：任一有票即认
 #   - ticket.sh next 异常退出码 → fail-closed，不调 claim、exit 1
@@ -74,11 +78,12 @@ if [ "${1:-}" = orchestration ] && [ "${2:-}" = worker-list ]; then
     exit 1
   fi
   n="${STUB_WORKERS:-0}"
+  bucket="${STUB_WORKER_BUCKET:-demo}"
   printf '{"result":{"workers":['
   i=1
   while [ "$i" -le "$n" ]; do
     [ "$i" -gt 1 ] && printf ','
-    printf '{"id":"w%s","liveness":"%s"}' "$i" "${STUB_LIVENESS:-running}"
+    printf '{"id":"w%s","liveness":"%s","workspace":"u::/tmp/ws/%s/0%s-x"}' "$i" "${STUB_LIVENESS:-running}" "$bucket" "$i"
     i=$((i + 1))
   done
   printf ']}}\n'
@@ -126,6 +131,7 @@ new_case() {
   export SCAN_CLAIM_DIR="$LOCKS"
   export STUB_LOG
   export STUB_WORKERS=0 STUB_LIVENESS=running STUB_CLAIM_RC=0 STUB_STALE_LOCKS=0
+  export STUB_WORKER_BUCKET=demo
   export STUB_WORKER_JSON="" STUB_WORKERS_FAIL=0
   export DEV_MAX_WORKERS=2 DEV_STALE_SECONDS=60
   unset DEV_PROJECT DEV_RECONCILE_SECONDS 2>/dev/null || true
@@ -174,6 +180,22 @@ worker_json() {
   printf '{"result":{"workers":[{"dispatchId":"%s","liveness":"live","workspace":"u::/tmp/w/%s"}]}}\n' "$2" "$1"
 }
 
+# 多桶 worker-list：<bucket>=<n> ...（bucket 为 "-" 表示 workspace 为空 → unknown）。
+worker_json_buckets() {
+  python3 - "$@" <<'PY'
+import json, sys
+workers = []
+i = 0
+for spec in sys.argv[1:]:
+    bucket, _, count = spec.rpartition("=")
+    for _ in range(int(count)):
+        i += 1
+        ws = "" if bucket == "-" else "u::/tmp/ws/%s/%02d-x" % (bucket, i)
+        workers.append({"dispatchId": "ctx_%d" % i, "liveness": "live", "workspace": ws})
+print(json.dumps({"result": {"workers": workers}}))
+PY
+}
+
 stale_ticket() { # <编号>：建 in-progress 票并把 mtime 拨到 2020 年（超过 MIN_AGE）
   ticket "$(default_issues)" "$1" in-progress
   touch -t 202001010000 "$(default_issues)/$1-fixture.md"
@@ -188,9 +210,10 @@ os.utime(path, (ts, ts))
 PY
 }
 
-run_precheck() {
+run_precheck() { # [repo_path]，默认本次用例的项目
+  local repo="${1:-$P}"
   RC=0
-  OUT="$("$PRECHECK" "$P" 2>"$D/stderr")" || RC=$?
+  OUT="$("$PRECHECK" "$repo" 2>"$D/stderr")" || RC=$?
   ERR="$(cat "$D/stderr" 2>/dev/null || true)"
 }
 
@@ -219,6 +242,9 @@ expect_no_err() {
 }
 expect_out() {
   if out_has "$1"; then ok "$2"; else bad "$2" "stdout 里没有 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; fi
+}
+expect_no_out() {
+  if out_has "$1"; then bad "$2" "stdout 里不该出现 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; else ok "$2"; fi
 }
 expect_lock() {
   if [ -d "$LOCKS/stub-lock" ]; then ok "$1"; else bad "$1" '锁目录没建'; fi
@@ -262,16 +288,18 @@ expect_log '^scan-claim claim dev ' '调了 claim'
 expect_err 'changes-requested' 'stderr 说明放行原因是返工票'
 
 # ---------------------------------------------------------------------------
-section '2. worker 满员优先于解析票'
+section '2. 项目桶满员优先于解析票'
 
 new_case 'workers-full'
 ticket "$(default_issues)" 01 ready-for-agent
 export STUB_WORKERS=2
 run_precheck
-expect_rc 1 'worker 满员：exit 1'
+expect_rc 1 '本项目桶满员：exit 1'
 expect_no_log '^scan-claim' '不调 scan-claim'
 expect_no_log '^ticket ' '不解析票'
-expect_out 'worker 在跑' 'stdout 说明满员（与现状一致）'
+expect_out 'dev_wip=2' 'stdout 说明有效上限'
+expect_out 'src=default' 'stdout 说明上限来源'
+expect_out 'workers=2' 'stdout 说明本项目活跃 worker 数'
 
 # ---------------------------------------------------------------------------
 section '3. 无 frontier 时 claim-stale 兜底'
@@ -341,22 +369,23 @@ expect_no_log '^scan-claim' '不调 scan-claim'
 expect_out 'hold' 'stdout 说明被 hold'
 
 new_case 'plan-wip-full'
-ticket "$(default_issues)" 01 in-progress
-ticket "$(default_issues)" 02 in-progress
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKERS=2
 write_plan "$(fresh_epoch)" '| 1 | demo | 2 | test |'
 run_precheck
-expect_rc 1 '本项目 in-progress 满员：exit 1'
+expect_rc 1 '本项目活跃 worker 达到 plan 上限：exit 1'
 expect_no_log '^scan-claim' '不调 scan-claim'
-expect_out 'dev_wip' 'stdout 说明 dev_wip 满员'
+expect_out 'dev_wip=2' 'stdout 说明 dev_wip 满员'
+expect_out 'src=plan' 'stdout 说明上限来自 plan'
 
-new_case 'plan-global-full'
+new_case 'plan-global-header-ignored'
 ticket "$(default_issues)" 01 ready-for-agent
 export STUB_WORKERS=3
-write_plan "$(fresh_epoch)" '| 1 | demo | 2 | test |'
+write_plan "$(fresh_epoch)" '| 1 | demo | 5 | test |'
 run_precheck
-expect_rc 1 '全局 worker 满员：exit 1'
-expect_no_log '^scan-claim' '不调 scan-claim'
-expect_out '全局' 'stdout 说明全局上限'
+expect_rc 0 'plan 头部 global_dev_wip 不再封全局：exit 0'
+expect_log '^scan-claim claim dev ' '放行并 claim'
+expect_out 'global=unlimited' 'stdout 说明全局不封顶'
 
 new_case 'frontier-skips-non-candidate-dirs'
 ticket "$(default_issues)" 01 done
@@ -392,24 +421,28 @@ ticket "$(default_issues)" 01 ready-for-agent
 # （C locale 反而安全），set -u 直接 unbound variable。
 write_plan "$(fresh_epoch)" '| 1 | other | 2 | 更高优先 |'
 LC_ALL=en_US.UTF-8 run_precheck
-expect_rc 0 'UTF-8 locale：未排到项目不报 unbound，退回老闸门并派工'
+expect_rc 0 'UTF-8 locale：未排到项目不报 unbound，按默认上限派工'
 expect_err '没排到' 'stderr 说明未排到'
 expect_no_err 'unbound variable' '不出现 unbound variable'
-expect_log '^scan-claim claim dev' '退回老闸门后仍 claim'
+expect_log '^scan-claim claim dev' '未排到项目仍 claim'
+expect_out 'src=default' 'stdout 说明落回默认上限'
 
 new_case 'plan-wip-zero-unsticks'
 ticket "$(default_issues)" 01 ready-for-agent
 write_plan "$(fresh_epoch)" '| 1 | demo | 0 | 满员写 0 |'
 run_precheck
-expect_rc 0 'dev_wip=0 且 in-progress=0：按默认容量放行（不自锁）'
+expect_rc 0 'dev_wip=0 且活跃 worker=0：按默认容量放行（不自锁）'
 expect_log '^scan-claim claim dev' '放行后正常 claim'
+expect_out 'soft-full' 'stdout 说明软满员按默认容量'
 
 new_case 'plan-wip-zero-busy'
-ticket "$(default_issues)" 01 in-progress
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKERS=1
 write_plan "$(fresh_epoch)" '| 1 | demo | 0 | 满员写 0 |'
 run_precheck
-expect_rc 1 'dev_wip=0 且已有 in-progress：仍拦'
+expect_rc 1 'dev_wip=0 且已有活跃 worker：仍拦'
 expect_no_log '^scan-claim claim dev' '不调 claim'
+expect_out 'dev_wip=0' 'stdout 显示有效上限 0'
 
 new_case 'plan-higher-first'
 ticket "$(default_issues)" 01 ready-for-agent
@@ -463,8 +496,9 @@ ticket "$(default_issues)" 01 ready-for-agent
 export STUB_WORKERS=2
 write_plan 1 '| 1 | demo | 2 | 过期 |'
 run_precheck
-expect_rc 1 'plan 过期：退回老闸门'
-expect_out 'worker 在跑' '老闸门的满员提示'
+expect_rc 1 'plan 过期：按本项目默认上限拦'
+expect_out 'src=default' 'stdout 说明上限来源是默认'
+expect_out 'dev_wip=2' 'stdout 说明默认上限 2'
 expect_no_log '^scan-claim' '不调 scan-claim'
 
 # ---------------------------------------------------------------------------
@@ -625,6 +659,184 @@ export DEV_STALE_SECONDS=600 DEV_RECONCILE_SECONDS=60
 run_precheck
 expect_rc 0 'DEV_RECONCILE_SECONDS=60：mtime 70s 的 exited 票提前对账'
 expect_log '^scan-claim claim-stale dev .* 60$' '用配置的对账阈值 60（而非 600）'
+
+# ---------------------------------------------------------------------------
+section '8. 项目桶计数 + override 上限'
+
+new_case 'bucket-override-full'
+ticket "$(default_issues)" 01 ready-for-agent
+printf 'dev_wip demo 2\n' > "$PORTFOLIO_DIR/override.md"
+export STUB_WORKERS=2
+run_precheck
+expect_rc 1 '本项目 2 个活跃 worker、override 上限 2：拦'
+expect_no_log '^scan-claim' '不调 scan-claim'
+expect_out 'dev_wip=2.*src=override.*workers=2' '诊断含 dev_wip= / src=override / workers='
+expect_out 'global=unlimited' '未写 global_dev_wip：全局不封顶'
+
+new_case 'bucket-isolation'
+ticket "$(default_issues)" 01 ready-for-agent
+OTHER="$D/other"
+mkdir -p "$OTHER/.scratch/x"
+ticket "$OTHER/.scratch/x/issues" 01 ready-for-agent
+printf '| slug | path | remote | default_branch |\n|---|---|---|---|\n| demo | %s | x | main |\n| other | %s | x | main |\n' "$P" "$OTHER" > "$ORCA_BOT_PROJECTS"
+printf 'dev_wip demo 3\n' > "$PORTFOLIO_DIR/override.md"
+export STUB_WORKER_JSON="$(worker_json_buckets demo=3 other=1)"
+run_precheck
+expect_rc 1 'demo 3 个 worker 达到 override 上限 3：拦'
+expect_out 'workers=3' 'demo 诊断按自己的桶计数'
+expect_no_log '^scan-claim' 'demo 不调 scan-claim'
+: > "$STUB_LOG"
+run_precheck "$OTHER"
+expect_rc 0 'other 只有 1 个 worker：放行（A 满不拦 B）'
+expect_log '^scan-claim claim dev ' 'other 正常 claim'
+expect_out 'workers=1' 'other 诊断按自己的桶计数'
+
+new_case 'override-beats-plan'
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKERS=2
+printf 'dev_wip demo 3\n' > "$PORTFOLIO_DIR/override.md"
+write_plan "$(fresh_epoch)" '| 1 | demo | 1 | plan 写 1 |'
+run_precheck
+expect_rc 0 'override 3 覆盖 plan 1：2 个 worker 仍放行'
+expect_log '^scan-claim claim dev ' '放行并 claim'
+expect_out 'dev_wip=3.*src=override' '诊断用 override 的 3'
+
+new_case 'override-above-64'
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKERS=3
+printf 'dev_wip demo 100\n' > "$PORTFOLIO_DIR/override.md"
+run_precheck
+expect_rc 0 'override 100（>64）按契约域生效，不当非法值忽略'
+expect_out 'dev_wip=100.*src=override' '诊断用 100'
+expect_log '^scan-claim claim dev ' '放行并 claim'
+
+new_case 'pause-override-zero'
+ticket "$(default_issues)" 01 ready-for-agent
+printf 'dev_wip demo 0\n' > "$PORTFOLIO_DIR/override.md"
+run_precheck
+expect_rc 1 'override dev_wip 0 且无活跃 worker：仍拦（暂停）'
+expect_out 'dev_wip=0.*src=override' '诊断说明 override 上限 0'
+expect_out '暂停' '诊断写明是暂停'
+expect_no_log '^scan-claim' '不调 scan-claim'
+
+new_case 'fallback-no-plan'
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKERS=2
+run_precheck
+expect_rc 1 'plan 缺失：每项目默认 2 拦'
+expect_out 'src=default' '来源是默认'
+expect_out 'dev_wip=2' '上限 2'
+expect_out 'global=unlimited' '全局不封顶'
+expect_no_log '^scan-claim' '不调 scan-claim'
+
+new_case 'fallback-plan-no-row'
+ticket "$(default_issues)" 01 ready-for-agent
+OTHER="$D/other"
+mkdir -p "$OTHER/.scratch/x"
+ticket "$OTHER/.scratch/x/issues" 01 ready-for-agent
+printf '| slug | path | remote | default_branch |\n|---|---|---|---|\n| demo | %s | x | main |\n| other | %s | x | main |\n' "$P" "$OTHER" > "$ORCA_BOT_PROJECTS"
+export STUB_WORKERS=2
+write_plan "$(fresh_epoch)" '| 1 | other | 2 | 更高优先 |'
+run_precheck
+expect_rc 1 '项目未排到 plan：默认 2 拦'
+expect_out 'src=default' '来源是默认'
+expect_no_out '先轮到' '不参与 rank（不是被更高 rank 让路）'
+
+new_case 'fallback-unregistered'
+ticket "$(default_issues)" 01 ready-for-agent
+export ORCA_BOT_PROJECTS="$D/no-registry.md"
+export STUB_WORKER_BUCKET="$(basename "$P")" STUB_WORKERS=2
+run_precheck
+expect_rc 1 '项目未登记：按目录名分桶 + 默认 2 拦'
+expect_out 'src=default.*workers=2' '默认上限与桶计数'
+expect_out 'global=unlimited' '全局不封顶'
+
+new_case 'fallback-hold-still-applies'
+ticket "$(default_issues)" 01 ready-for-agent
+printf 'hold demo\n' > "$PORTFOLIO_DIR/override.md"
+run_precheck
+expect_rc 1 'plan 缺失但 override hold：仍拦'
+expect_out 'hold' '诊断说明被 hold'
+expect_no_log '^scan-claim' '不调 scan-claim'
+
+new_case 'global-unset-unlimited'
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKERS=6
+write_plan "$(fresh_epoch)" '| 1 | demo | 100 | 大容量 |'
+run_precheck
+expect_rc 0 '6 个全局 worker 不因全局数被拦'
+expect_out 'global=unlimited' '诊断 global=unlimited'
+expect_log '^scan-claim claim dev ' '放行并 claim'
+
+new_case 'no-global-busy-gate'
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKER_JSON="$(worker_json_buckets demo=1 other=5)"
+write_plan 1 '| 1 | demo | 2 | 过期 |'
+run_precheck
+expect_rc 0 'plan 过期且全局 6 个 worker：按本项目 1/2 放行（旧全局闸门已删）'
+expect_out 'src=default.*workers=1' '按本项目桶计数'
+expect_out 'global=unlimited' '不封全局'
+expect_log '^scan-claim claim dev ' '放行并 claim'
+
+new_case 'global-override-blocks'
+ticket "$(default_issues)" 01 ready-for-agent
+printf 'global_dev_wip 1\ndev_wip demo 100\n' > "$PORTFOLIO_DIR/override.md"
+export STUB_WORKERS=1
+run_precheck
+expect_rc 1 '写了 global_dev_wip 1 且全局已有 1 个：拦'
+expect_out 'global=1' '诊断 global=1'
+expect_no_log '^scan-claim' '不调 scan-claim'
+
+new_case 'global-override-zero'
+ticket "$(default_issues)" 01 ready-for-agent
+printf 'global_dev_wip 0\n' > "$PORTFOLIO_DIR/override.md"
+run_precheck
+expect_rc 1 'global_dev_wip 0：全局暂停派新工'
+expect_out 'global=0' '诊断 global=0'
+expect_no_log '^scan-claim' '不调 scan-claim'
+
+# ---------------------------------------------------------------------------
+section '9. 降级：unknown>0 / worker-list 坏 JSON 用 in-progress 近似'
+
+new_case 'unknown-degrades-project-bucket'
+ticket "$(default_issues)" 01 in-progress
+ticket "$(default_issues)" 02 in-progress
+printf 'global_dev_wip 5\n' > "$PORTFOLIO_DIR/override.md"
+export STUB_WORKER_JSON="$(worker_json_buckets demo=1 -=1)"
+run_precheck
+expect_rc 1 'unknown>0：本项目桶按 in-progress（2）近似，达到默认 2 拦'
+expect_out 'degraded' '诊断带 degraded'
+expect_out 'workers=2' '本项目桶用 in-progress 近似'
+expect_out 'global=2' '全局活跃 worker 数仍精确'
+expect_no_log '^scan-claim' '不调 scan-claim'
+
+new_case 'unknown-free-bucket-dispatches'
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKER_JSON="$(worker_json_buckets -=1)"
+run_precheck
+expect_rc 0 'unknown>0 但本项目 in-progress=0：放行（不被降级卡死）'
+expect_out 'degraded' '诊断带 degraded'
+expect_log '^scan-claim claim dev ' '放行并 claim'
+
+new_case 'bad-json-degrades'
+ticket "$(default_issues)" 01 in-progress
+ticket "$(default_issues)" 02 in-progress
+printf 'global_dev_wip 5\n' > "$PORTFOLIO_DIR/override.md"
+export STUB_WORKER_JSON='not json'
+run_precheck
+expect_rc 1 'worker-list 坏 JSON：本项目按 in-progress 近似拦'
+expect_out 'degraded' '诊断带 degraded'
+expect_out 'workers=2' '本项目桶用 in-progress 近似'
+expect_out 'global=unknown' '全局数拿不到时标注 unknown'
+expect_no_log '^scan-claim' '不调 scan-claim'
+
+new_case 'bad-json-free-bucket'
+ticket "$(default_issues)" 01 ready-for-agent
+export STUB_WORKER_JSON='not json'
+run_precheck
+expect_rc 0 '坏 JSON 且本项目无 in-progress：放行，不永久停摆'
+expect_out 'degraded' '诊断带 degraded'
+expect_log '^scan-claim claim dev ' '放行并 claim'
 
 # ---------------------------------------------------------------------------
 # 静态：claim-stale 兜底阈值默认收紧到 600s（10 分钟，2026-12-18）

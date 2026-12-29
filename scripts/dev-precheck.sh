@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # dev-butler 的 Frontier 扫描 precheck。
 #
-# 唤醒前先过三道闸门，任一不放行就 exit 1（不动锁）：
-#   0. 已有 DEV_MAX_WORKERS 个 worker 在跑            → 满员，叫醒也只能空转
+# 唤醒前先过闸门，任一不放行就 exit 1（不动锁）：
+#   0. 项目桶满员：本项目活跃 worker 数 vs 本项目有效并发上限（override > plan > 默认 2）
+#      全局上限只在 override 写了 global_dev_wip 时叠加
 #   1. DAG 门禁：有可派票（frontier > 0）             → 派工
 #   2. 无 frontier 时只走 claim-stale 收口兜底
 #
-# 第 0 条是 2026-12-12 复盘的结论：S1/S2 期间 172 个 dev 会话只派出 44 个 worker，
-# 因为只要有 ready 票就每 3 分钟叫醒一次，即使 2 个 worker 都没干完。
+# 第 0 条最初（2026-12-12 复盘）是「全局 busy ≥ 2 就跳」：S1/S2 期间 172 个 dev 会话
+# 只派出 44 个 worker，因为只要有 ready 票就每 3 分钟叫醒一次，即使 2 个 worker 都没
+# 干完。2026-12 起这是「本项目桶」的闸门，A 项目满员不再拖住 B 项目。
 #
 # 第 1 条是 2026-12-13 的结论（item 28 方案 1）：scan-claim.sh claim 只用 grep 匹配
 # **Status:**，不读 Blocked by，于是「ready-for-agent 但 blocker 未 done」的票每个
@@ -43,9 +45,10 @@
 #   PORTFOLIO_PLAN / PORTFOLIO_OVERRIDE  可单独覆盖文件路径
 #   ORCA_BOT_PROJECTS  注册表，默认 ~/.orca/bot-projects.md（path → slug）
 #   DEV_PRECHECK_NOW   覆盖“当前时间”（epoch 秒），仅测试用
-#   plan 缺失、过期或本项目未登记：行为与上面完全一致（老闸门）。
-#   plan 有效时：override 的 hold > 本项目 in-progress 上限 > 全局 worker 上限 >
-#   更高 rank 的项目是否还有可派票（DAG 实判 + changes-requested 返工票，不按裸状态计数）。
+#   plan 缺失、过期、没排到本项目、项目未登记：每项目默认 DEV_MAX_WORKERS、全局不封顶、
+#   不参与 rank；override 的 hold / dev_wip 0 仍生效。
+#   plan 有效时另加：更高 rank 的项目是否还有可派票（DAG 实判 + changes-requested 返工票，
+#   不按裸状态计数；比较用对方项目的有效上限）。
 set -uo pipefail
 
 # precheck 不是 chat session：清洗继承的 session/handle 环境，并按预抢标记调用 scan-claim（item 79）。
@@ -69,6 +72,7 @@ MIN_AGE="${DEV_STALE_SECONDS:-600}"
 RECONCILE_SECONDS="${DEV_RECONCILE_SECONDS:-0}"
 case "$RECONCILE_SECONDS" in '' | *[!0-9]*) RECONCILE_SECONDS=0 ;; esac
 MAX_WORKERS="${DEV_MAX_WORKERS:-2}"
+case "$MAX_WORKERS" in '' | *[!0-9]*) MAX_WORKERS=2 ;; esac
 ORCA="${ORCA_CLI:-orca}"
 TICKET_SH="${TICKET_SH_BIN:-$REPO/scripts/ticket.sh}"
 
@@ -78,12 +82,14 @@ OVERRIDE="${PORTFOLIO_OVERRIDE:-$PORTFOLIO_DIR/override.md}"
 REGISTRY="${ORCA_BOT_PROJECTS:-$HOME/.orca/bot-projects.md}"
 NOW="${DEV_PRECHECK_NOW:-$(date +%s)}"
 
-# 一次 worker-list 同时算满员数、「票号 → 活 worker」映射与「票号 → 已结束 worker」映射：
-# 闸门共用一次 CLI。输出 TSV：busy <n> / live <票号> <dispatch> <worktree> /
-# exited <票号> <dispatch> <worktree> / noworkspace <n> / error <原因>。
-# 解析失败时 busy 记 0：宁可多叫醒一次，也不要因为 orca CLI 抽风让整条流水线停摆。
+# 一次 worker-list 同时算「票号 → 活 worker」映射、「票号 → 已结束 worker」映射与
+# 项目桶计数：闸门共用同一份快照（分桶走 predicates 单一源）。
+# 输入：worker-list --json 的原始输出（stdin）。输出 TSV：
+# live <票号> <dispatch> <worktree> / exited <票号> <dispatch> <worktree> /
+# noworkspace <n> / error <原因>。
+# 解析失败时只报 error：调用方（降级路径）改用 in-progress 近似，不当作零 worker 放行。
 worker_snapshot() {
-  "$ORCA" orchestration worker-list --json 2>/dev/null | python3 -c '
+  python3 -c '
 import json, os, sys
 
 def out(*cols):
@@ -95,17 +101,13 @@ try:
         raise TypeError("workers 不是数组")
 except Exception:
     out("error", "worker-list 输出不是合法 JSON")
-    out("busy", 0)
     raise SystemExit
 
-busy = 0
 noworkspace = 0
 for w in workers:
     if not isinstance(w, dict):
         continue
     exited = w.get("liveness") == "exited"
-    if not exited:
-        busy += 1
     ws = w.get("workspace") or ""
     base = os.path.basename(ws.split("::", 1)[-1].rstrip("/"))
     tid = base.split("-", 1)[0]
@@ -118,7 +120,6 @@ for w in workers:
         noworkspace += 1
         continue
     out("live", tid, w.get("dispatchId") or "-", base)
-out("busy", busy)
 out("noworkspace", noworkspace)
 ' 2>/dev/null
 }
@@ -287,8 +288,9 @@ exited_reconcile_ready() {
 }
 
 # ---------------------------------------------------------------------------
-# 多项目计划（plan.md / override.md）：只在 plan 有效时接管并发闸门。
-# 任何一项读不到都退回老闸门，绝不让计划文件把流水线卡死。
+# 并发闸门（plan.md / override.md）：按项目桶计数，全局上限只认 override.md。
+# 有效上限、来源、全局上限、分桶与降级近似全部取自 predicates.sh 单一源，
+# 这里只做比较与诊断，不另写一套 plan 回落规则。
 
 trim() { printf '%s' "$1" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g'; }
 
@@ -349,20 +351,6 @@ override_holds() {
   awk -v s="$1" '$1 == "hold" && $2 == s { found = 1 } END { exit !found }' "$OVERRIDE"
 }
 
-override_global_wip() {
-  predicate_global_wip "$OVERRIDE"
-}
-
-status_count() { # <project> <状态正则>
-  local project="$1" re="$2" n=0 f
-  shopt -s nullglob
-  for f in "$project"/.scratch/*/issues/*.md; do
-    grep -qE "^\*\*Status:\*\*[[:space:]]*(${re})[[:space:]]*$" "$f" 2>/dev/null && n=$((n + 1))
-  done
-  shopt -u nullglob
-  echo "$n"
-}
-
 # 更高 rank 项目是否真有可派票：按 DAG 实判（ticket.sh next）+ changes-requested 返工票。
 # 不能只数 Status: ready-for-agent —— blocker 未 done 的票在 ticket.sh next 里会被 skip，
 # 却会把低 rank 项目一直拦在闸门外（曾出现高 rank 项目的票全被 blocker 挡住、仍算可派，
@@ -391,100 +379,165 @@ project_has_dispatchable() { # <project_path>
   return 1
 }
 
-in_progress_count() { status_count "$1" 'in-progress'; }
+bucket_count() { # <slug>：worker-list 快照里该项目的活跃 worker 数
+  printf '%s\n' "$BUCKETS" | awk -F'\t' -v s="$1" '$1 == "bucket" && $2 == s { n = $3 } END { print n + 0 }'
+}
 
-# plan 有效时返回 0/1；1 时打印原因。读不到 plan 字段一律算“不生效”。
-plan_gate() { # <busy_workers>
-  local busy="$1" slug row rank wip exp global per inprog pdir praw pslug pwip pcount
-  local top=""
+# 本项目活跃 worker 数。快照不可用或任何 workspace 解析不出项目（DEGRADED / unknown>0）
+# 时按本项目 in-progress 票数近似（宁可少派；全局数仍用快照的精确值）。
+project_active_workers() { # <slug> <project_path>
+  if [ -n "$DEGRADED" ] || [ "$UNKNOWN" -gt 0 ]; then
+    predicate_inprogress_count "$2"
+    return 0
+  fi
+  bucket_count "$1"
+}
 
-  plan_fresh || return 2
+# 项目桶闸门：0 = 放行，1 = 本轮跳过。每条结论打一行到 stdout。
+capacity_gate() {
+  local slug registered=0 row rank triple cap src pause bucket eff
+  local global_cap gdisp note soft top ptriple pcap prest ppause pdir pcount peff
+  local praw pslug pwip
 
   slug="$(slug_for_path)" || true
-  if [ -z "$slug" ]; then
-    echo "plan 生效但当前仓库未登记，按老闸门处理：$(trim "$REPO") 不在 $REGISTRY" >&2
-    return 2
+  if [ -n "$slug" ]; then
+    registered=1
+  else
+    slug="$(basename "${REPO%/}")"
   fi
 
-  row="$(plan_row "$slug")" || true
-  if [ -z "$row" ]; then
-    echo "plan 生效但没排到 ${slug}，按老闸门处理" >&2
-    return 2
+  bucket="$(project_active_workers "$slug" "$REPO")"
+  note=""
+  if [ -n "$DEGRADED" ] || [ "$UNKNOWN" -gt 0 ]; then
+    note="，degraded=本项目按 in-progress 票数近似"
   fi
-  rank="${row%%$'\t'*}"
-  wip="${row#*$'\t'}"
+
+  triple="$(predicate_resolve_dev_cap "$OVERRIDE" "$PLAN" "$slug" "$NOW" "$MAX_WORKERS")"
+  cap="${triple%%$'\t'*}"
+  triple="${triple#*$'\t'}"
+  src="${triple%%$'\t'*}"
+  pause="${triple#*$'\t'}"
+
+  global_cap="$(predicate_global_dev_cap "$OVERRIDE")"
+  if [ "$global_cap" = unlimited ]; then
+    gdisp="unlimited"
+  elif [ -n "$GLOBAL_COUNT" ]; then
+    gdisp="$GLOBAL_COUNT"
+  else
+    gdisp="unknown"
+  fi
 
   if override_holds "$slug"; then
-    echo "跳过：$slug 在 override.md 里被 hold"
+    echo "跳过：${slug} 在 override.md 里被 hold（dev_wip=${cap}，src=${src}，workers=${bucket}，global=${gdisp}）"
     return 1
   fi
 
-  inprog="$(in_progress_count "$REPO")"
-  # dev_wip=0 表示「此刻满员」，不是「永久暂停」：没有在跑的 worker 时按默认容量放行，
-  # 否则 inprog(0) >= per(0) 恒真、只能等 plan 过期。
-  # 真正暂停用 override.md 的 hold；语义在共享 predicates.sh 单一源（plan-gate 同口径）。
-  per="$(predicate_effective_dev_wip "$wip" "$inprog" "$MAX_WORKERS")"
-  if [ "$inprog" -ge "$per" ]; then
-    echo "跳过：本项目 in-progress $inprog ≥ dev_wip $per"
+  if [ "$pause" = yes ]; then
+    echo "跳过：${slug} 在 override.md 里 dev_wip=0（暂停派新工，src=override，workers=${bucket}，global=${gdisp}${note}）"
     return 1
   fi
 
-  global="$(override_global_wip)"
-  if [ "$busy" -ge "$global" ]; then
-    echo "跳过：全局 $busy 个 worker 在跑（上限 ${global}）"
+  # plan 表 dev_wip=0 是「此刻满员」的软满员，不是暂停：无活跃 worker 时按默认容量放行
+  # （解释在 predicates.sh 的 effective_dev_wip）。
+  eff="$(predicate_effective_dev_wip "$cap" "$bucket" "$MAX_WORKERS")"
+  soft=""
+  if [ "$cap" = 0 ] && [ "$eff" != 0 ]; then
+    soft="，soft-full=无活跃 worker 按默认容量"
+  fi
+  if [ "$bucket" -ge "$eff" ]; then
+    echo "跳过：${slug} 活跃 worker ${bucket} ≥ dev_wip=${eff}（src=${src}，workers=${bucket}，global=${gdisp}${note}${soft}）"
     return 1
   fi
 
-  while IFS=$'\t' read -r praw pslug pwip; do
-    [ -n "$pslug" ] || continue
-    [ "$praw" -lt "$rank" ] || continue
-    override_holds "$pslug" && continue
-    pdir="$(registry_path "$pslug")" || true
-    [ -n "$pdir" ] && [ -d "$pdir" ] || continue
-    project_has_dispatchable "$pdir" || continue
-    pcount="$(in_progress_count "$pdir")"
-    pwip="$(predicate_effective_dev_wip "$pwip" "$pcount" "$MAX_WORKERS")"
-    if [ "$pcount" -lt "$pwip" ]; then
-      top="$pslug"
-      break
+  if [ "$global_cap" != unlimited ]; then
+    if [ -z "$GLOBAL_COUNT" ]; then
+      echo "注意：worker 快照不可用，本轮不判定 global_dev_wip=${global_cap}，等 CLI 恢复" >&2
+    elif [ "$GLOBAL_COUNT" -ge "$global_cap" ]; then
+      echo "跳过：全局活跃 worker ${GLOBAL_COUNT} ≥ global_dev_wip=${global_cap}（dev_wip=${eff}，src=${src}，workers=${bucket}，global=${GLOBAL_COUNT}${note}）"
+      return 1
     fi
-  done < <(plan_rows)
+  fi
+
+  # rank 只在 plan 有效、项目已登记且排进了 plan 时参与；比较对方项目的有效上限。
+  top=""
+  row=""
+  if [ "$registered" -eq 1 ] && plan_fresh; then
+    row="$(plan_row "$slug")" || true
+  fi
+  if [ -z "$row" ] && [ "$registered" -eq 1 ] && plan_fresh; then
+    echo "注意：plan 生效但没排到 ${slug}，按每项目默认上限处理" >&2
+  fi
+  if [ -n "$row" ]; then
+    rank="${row%%$'\t'*}"
+    while IFS=$'\t' read -r praw pslug pwip; do
+      [ -n "$pslug" ] || continue
+      [ "$praw" -lt "$rank" ] || continue
+      override_holds "$pslug" && continue
+      pdir="$(registry_path "$pslug")" || true
+      [ -n "$pdir" ] && [ -d "$pdir" ] || continue
+      project_has_dispatchable "$pdir" || continue
+      ptriple="$(predicate_resolve_dev_cap "$OVERRIDE" "$PLAN" "$pslug" "$NOW" "$MAX_WORKERS")"
+      pcap="${ptriple%%$'\t'*}"
+      prest="${ptriple#*$'\t'}"
+      ppause="${prest#*$'\t'}"
+      [ "$ppause" = yes ] && continue
+      pcount="$(project_active_workers "$pslug" "$pdir")"
+      peff="$(predicate_effective_dev_wip "$pcap" "$pcount" "$MAX_WORKERS")"
+      if [ "$pcount" -lt "$peff" ]; then
+        top="$pslug"
+        break
+      fi
+    done <<< "$(plan_rows)"
+  fi
 
   if [ -n "$top" ]; then
-    echo "跳过：先轮到 rank 更高的项目 $top"
+    echo "跳过：先轮到 rank 更高的项目 ${top}（dev_wip=${eff}，src=${src}，workers=${bucket}，global=${gdisp}${note}）"
     return 1
   fi
+
+  echo "放行：${slug} 活跃 worker ${bucket} < dev_wip=${eff}（src=${src}，workers=${bucket}，global=${gdisp}${note}${soft}）"
   return 0
 }
 
-SNAPSHOT="$(worker_snapshot)"
-BUSY=0
+WORKER_JSON="$("$ORCA" orchestration worker-list --json 2>/dev/null || true)"
+SNAPSHOT="$(printf '%s' "$WORKER_JSON" | worker_snapshot)"
+BUCKETS="$(printf '%s' "$WORKER_JSON" | predicate_worker_buckets -)"
+
 LIVE_ROWS=""
 EXITED_ROWS=""
 NO_WORKSPACE=0
 DEGRADED=""
 while IFS=$'\t' read -r kind a b c; do
   case "$kind" in
-    busy) BUSY="$a" ;;
     live) LIVE_ROWS="${LIVE_ROWS}${a}"$'\t'"${b}"$'\t'"${c}"$'\n' ;;
     exited) EXITED_ROWS="${EXITED_ROWS}${a}"$'\t'"${b}"$'\t'"${c}"$'\n' ;;
     noworkspace) NO_WORKSPACE="$a" ;;
     error) DEGRADED="$a" ;;
   esac
 done <<< "$SNAPSHOT"
-[ -n "$SNAPSHOT" ] || DEGRADED="orca worker-list 解析失败（python3 不可用？）"
-case "$BUSY" in '' | *[!0-9]*) BUSY=0 ;; esac
-case "$NO_WORKSPACE" in '' | *[!0-9]*) NO_WORKSPACE=0 ;; esac
 
-plan_gate "$BUSY"
-GATE=$?
-if [ "$GATE" -eq 1 ]; then
-  exit 1
-fi
-if [ "$GATE" -eq 2 ] && [ "$BUSY" -ge "$MAX_WORKERS" ]; then
-  echo "跳过：已有 $BUSY 个 worker 在跑（上限 ${MAX_WORKERS}）"
-  exit 1
-fi
+GLOBAL_COUNT=""
+UNKNOWN=0
+while IFS=$'\t' read -r kind a b; do
+  case "$kind" in
+    global) GLOBAL_COUNT="$a" ;;
+    unknown) UNKNOWN="$a" ;;
+    degraded)
+      if [ -n "$a" ]; then
+        DEGRADED="$a"
+      elif [ -z "$DEGRADED" ]; then
+        DEGRADED="worker-list 降级"
+      fi
+      ;;
+  esac
+done <<< "$BUCKETS"
+
+[ -n "$SNAPSHOT" ] || DEGRADED="orca worker-list 解析失败（python3 不可用？）"
+case "$NO_WORKSPACE" in '' | *[!0-9]*) NO_WORKSPACE=0 ;; esac
+case "$UNKNOWN" in '' | *[!0-9]*) UNKNOWN=0 ;; esac
+case "$GLOBAL_COUNT" in '' | *[!0-9]*) GLOBAL_COUNT="" ;; esac
+
+capacity_gate || exit 1
 
 # ticket.sh 缺失或不可执行时不设门禁，退回旧行为：宁可多叫醒一次，
 # 也不要因为一个缺失的工具让整条流水线永久不派工。
