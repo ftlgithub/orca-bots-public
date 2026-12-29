@@ -2,7 +2,7 @@
 # dispatch-once.sh <ticket-id> --repo <项目绝对路径> [--dry-run] [--run <run-id>] [--model <id>]
 #
 # 把 dev 的 DISPATCH 机械步骤收成一条命令：
-#   幂等检查 → 并行度检查 → 建 worktree → 写 worker prompt → 起 worker
+#   幂等检查 → plan 闸门（只读）→ 建 worktree → 写 worker prompt → 起 worker
 #   → 记 Worktree 字段 → claim 票（→ in-progress）→ 提交推送票面
 #   → 释放 dev 锁（带本轮 round，失败即报错）→ 写映射
 #
@@ -53,7 +53,6 @@ SLUG="$(basename "$REPO")"
 ORCA="${ORCA_CLI:-orca}"
 TICKET_SH="$REPO/scripts/ticket.sh"
 SC="${SCAN_CLAIM:-$HOME/.orca/bin/scan-claim.sh}"
-MAX_WORKERS="${DEV_MAX_WORKERS:-2}"
 REGISTRY="${BOT_PROJECTS:-$HOME/.orca/bot-projects.md}"
 
 say() { printf '%s\n' "$*"; }
@@ -115,20 +114,8 @@ BASE="$(git -C "$REPO" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/n
 TEST_CMD="$(awk -F'|' -v slug="$SLUG" '$2 ~ "^ *" slug " *$" { gsub(/^ +| +$/, "", $6); print $6 }' "$REGISTRY" 2>/dev/null | head -1)"
 [ -n "$TEST_CMD" ] && [ "$TEST_CMD" != "-" ] || TEST_CMD="（项目未登记 test_cmd，按票面或既有约定）"
 
-# ---- 幂等 / 并行度 ----
-LIVE_WORKERS="$("$ORCA" orchestration worker-list --json 2>/dev/null | python3 -c '
-import json, sys
-try:
-    ws = json.load(sys.stdin)["result"]["workers"]
-except Exception:
-    print(0); raise SystemExit
-print(sum(1 for w in ws if w.get("liveness") != "exited"))
-' 2>/dev/null || echo 0)"
-case "$LIVE_WORKERS" in '' | *[!0-9]*) LIVE_WORKERS=0 ;; esac
-if [ "$LIVE_WORKERS" -ge "$MAX_WORKERS" ]; then
-  say "跳过 ${TICKET}：已有 $LIVE_WORKERS 个 worker 在跑（上限 ${MAX_WORKERS}）"
-  exit 0
-fi
+# ---- 幂等 ----
+# 并发上限（有效 dev_wip / 项目桶 / 全局）只由 plan-gate.sh 判定，本脚本不再自己比较。
 if "$ORCA" orchestration worker-list --json 2>/dev/null | grep -q "\"$WT_NAME\""; then
   say "跳过 ${TICKET}：已有同名 worker/worktree（${WT_NAME}）"
   exit 0
@@ -151,14 +138,16 @@ fi
 
 # ---- plan 闸门（只读，item 42）----
 # 任何唤醒路径在派第一张新票前都过 plan：block 时什么都不建（worktree / worker / 票面都不动）。
-# 只读，不跑 dev-precheck.sh、不 claim；plan 缺失/过期/无本项目行一律 fail-open。
+# 只读，不跑 dev-precheck.sh、不 claim；有效上限 / 项目桶 / 全局上限都由 plan-gate.sh 取共享
+# predicate 的结论，本脚本不再自己拿全局活跃 worker 数与 DEV_MAX_WORKERS 比较。
 PLAN_GATE="${PLAN_GATE_BIN:-$(cd "$(dirname "$0")" && pwd)/plan-gate.sh}"
 if [ -x "$PLAN_GATE" ]; then
-  PLAN_GATE_OUT="$("$PLAN_GATE" "$REPO" 2>&1)" && PLAN_GATE_RC=0 || PLAN_GATE_RC=$?
+  # 只收 stdout 的结论行；软满员 / 降级等诊断由闸门直接走 stderr，不污染取值。
+  PLAN_GATE_OUT="$("$PLAN_GATE" "$REPO")" && PLAN_GATE_RC=0 || PLAN_GATE_RC=$?
   case "$PLAN_GATE_RC" in
     1) say "跳过 ${TICKET}：plan-gate 拦截（${PLAN_GATE_OUT}）"; exit 0 ;;
     0) say "$PLAN_GATE_OUT" ;;
-    *) say "注意：plan-gate 异常（rc=${PLAN_GATE_RC}：${PLAN_GATE_OUT}），按 fail-open 继续" ;;
+    *) say "注意：plan-gate 异常（rc=${PLAN_GATE_RC}，脚本缺失或用法错误），按 fail-open 继续" ;;
   esac
 else
   say "注意：找不到 plan-gate.sh（${PLAN_GATE}），跳过 plan 闸门（fail-open）"
@@ -243,7 +232,7 @@ PROMPT_FILE="$(mktemp "${TMPDIR:-/tmp}/dispatch-${ID}.XXXXXX")"
 } >"$PROMPT_FILE"
 
 say "== dispatch $SLUG/$ID · $TITLE"
-say "branch=$BRANCH base=$BASE workers=$LIVE_WORKERS/$MAX_WORKERS"
+say "branch=$BRANCH base=$BASE"
 say "prompt=$PROMPT_FILE ($(wc -l <"$PROMPT_FILE" | tr -d ' ') 行)"
 if [ "$DRY" -eq 1 ]; then
   say "---- prompt ----"
