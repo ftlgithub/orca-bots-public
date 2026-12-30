@@ -8,7 +8,7 @@
 - [ ] MR 标题、描述、关联 ticket
 - [ ] ticket 的验收标准
 - [ ] spec 链接（需要背景时）
-- [ ] 完整 diff（不是只看摘要）
+- [ ] 完整 diff（不是只看摘要；**R0 档跳过本项，只看 diff stat 与改动清单**）
 - [ ] CI 状态与失败日志
 - [ ] 相关 `docs/adr/` 与 `GLOSSARY.md`
 - [ ] 如果改了公共接口 / schema：调用方与迁移路径

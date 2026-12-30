@@ -96,7 +96,7 @@ IDLE ──扫到 in-review──> INTAKE ──> CONTEXT ──> REVIEW ──>
 
 | 文件 | 内容 |
 |---|---|
-| `phases/intake.md` | 触发来源、回避判断、是否全量评 |
+| `phases/intake.md` | 触发来源、回避判断、R0/R1/R2 定级（`review-tier.sh`） |
 | `phases/context.md` | 必读上下文、信息不足怎么办 |
 | `phases/review.md` | 评审维度、不评项、严重级别、评论要求 |
 | `phases/report.md` | review 正文格式、自检、结论三选一 |

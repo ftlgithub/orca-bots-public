@@ -16,7 +16,7 @@
 
 - **5 个常驻流水线 Bot** 围着项目里的 `.scratch/<slug>/issues/*.md` 票文件转：`spec-butler`（需求 → spec / tickets）→ `dev-butler`（派工实现 → MR/PR）→ `review-butler`（评审）→ `qa-butler`（验收）→ `merge-butler`（门禁 + 合并 → done）。
 - **3 个旁路 Bot**：`architect-butler`（架构 / ADR）、`chief-butler`（跨项目统筹 + 停滞值守）、`design-butler`（UI/UX 方向与评审）。它们不进票状态机；`architect-butler` / `design-butler` 按需唤醒、不建项目扫描 automation，`chief-butler` 另跑全局 4 条 automation。
-- **运行时工具**：认领锁 `scan-claim*`、事件加速 `ticket-watch.sh`、停滞巡检 `stall-watch.sh`、健康检查 `runtime-health.sh`、僵尸清理 `zombie-reap.sh` 等，由 `scripts/sync-runtime.sh` 部署到 `~/.orca/bin`。
+- **运行时工具**：认领锁 `scan-claim*`、事件加速 `ticket-watch.sh`、停滞巡检 `stall-watch.sh`、review 风险定级 `review-tier.sh`、健康检查 `runtime-health.sh`、僵尸清理 `zombie-reap.sh` 等，由 `scripts/sync-runtime.sh` 部署到 `~/.orca/bin`。
 - **一条命令安装**：`scripts/bootstrap.sh` 串起体检 → 引导创建 Bot → 同步运行时 → 安装方法技能 → 全局初始化 → 收尾自检；每一步都可单独重跑（幂等）。
 
 ### 架构一屏
@@ -280,6 +280,7 @@ git add -A && git commit -m "demo: close 01" && git push origin main
 | `bot-model-plan.md` | 模型矩阵与单一源维护规则 |
 | `scripts/README.md` | **逐脚本用途 / 调用方 / 是否部署到 `~/.orca/bin` / 测试覆盖**（新增脚本必须登记） |
 | `scripts/bootstrap.sh` · `scripts/preflight.sh` · `scripts/init-global.sh` · `scripts/init-project.sh` | 安装与初始化入口 |
+| `scripts/review-tier.sh` | review 风险定级 R0/R1/R2（只读，不确定即 R2，已登记于 `scripts/README.md`） |
 | `scripts/sync-runtime.sh` · `scripts/sync-project.sh` · `scripts/install-skills.sh` | 同步运行时 / 刷新项目 / 安装方法技能 |
 | `scripts/tests/test-all.sh` | 全量测试入口（串行跑 `scripts/tests/test-*.sh`，汇总各套通过/失败） |
 | `scripts/create-demo-project.sh` | 生成最小本地 demo 项目（`--demo` 使用） |

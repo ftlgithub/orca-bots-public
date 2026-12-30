@@ -337,6 +337,16 @@ orca automations create --bot review-butler --agent opencode2 --model "$REVIEW_S
 
 > **未 resolve review thread 预闸（item 88）**：review 置 `review-approved` 前必须过 `review-gate.sh`（GitHub `reviewThreads` GraphQL / GitLab discussions，复用 merge-gate 口径；有未 resolve → rc=1 列出 id/路径/摘要；查询失败或无凭据 → rc=3 明确错误码，不静默放行）。`ticket.sh status --node review --port pass` 已内置调用，预闸不过拒绝写票；review-butler 须先处理并 resolve 自己开的 thread，或改 `changes-requested`。
 
+### 5.2.1 review 风险分级（R0 / R1 / R2，`scripts/review-tier.sh`）
+
+review 门不再对每张票做同一套全量动作：INTAKE 先跑定级脚本，按档位取审查动作、测试节奏与产出格式（细则在 `review-butler/phases/intake.md`、`review.md`、`report.md`）。
+
+- **定级命令**：`review-tier.sh classify --ticket <票文件> --repo <项目目录> --base <base> --head <head>`（已有 diff 统计时用 `--numstat <file|->` / `--diff-stat <file|->`；`--json` 输出同一份字段）。输出 `tier=R0|R1|R2` + `reasons=`；脚本不可用、调用失败、结果拿不准一律落到 R2。
+- **`RUNTIME_TOOLS` 部署**：`scripts/review-tier.sh` 由 `sync-runtime.sh` 装到 `~/.orca/bin/review-tier.sh`；只读，不改票面、不跑测试。仓库侧自检 `./scripts/tests/test-review-tier.sh`（R0/R1 边界、敏感面、返工与 `risks`、强制 R2、坏输入 fail-safe、三种输入格式、JSON）。
+- **票面怎么读**：交接块 `- Review: R0|R1|R2` 是这一轮实际用的档位；R0 / R1 评审中途升档写 `R1→R2（原因）`（R0 同理 `R0→R2（原因）`）。没有该行的历史票按 R2 看待——review 之前落地的票没有分级字段。
+- **强制全量与回退**：`REVIEW_TIER_FORCE=R2 review-tier.sh classify …` 或 `--force R2` 直接全量，owner 想关掉轻量档只改这一处（其它 `--force` 值脚本 exit 2 拒绝）。qa 返工票（交接 qa → dev 或上一轮 `changes-requested`）脚本已判 R2，不需要手写。
+- **敏感面清单不复制**：唯一一份在 `scripts/review-tier.sh` 顶部常量 `REVIEW_TIER_SENSITIVE_RULES`（内嵌 Python 读同一份）；文档只指向它，改清单只改脚本。
+
 ### 5.3 QA
 
 ```bash

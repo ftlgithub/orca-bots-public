@@ -11,11 +11,11 @@
 - 改状态（只在默认分支的共享 checkout 上，不要在 MR 分支上改票）：
   1. 取本轮轮次 id（precheck claim 写的快照；取不到就停，本轮已被回收，让下一轮接手）：
      `ROUND="$("$HOME/.orca/bin/scan-claim.sh" round review "<项目绝对路径>")"`
-  2. 在票里写 `## Review Digest`（≤8 行，格式见 `phases/report.md`）、覆盖 `## 交接`（阶段 review → qa）、补 `- QA: smoke|full`；**不要动 `**Status:**` 行，也不要删除或改写 `## Worker Report`**（收窄后的核心字段：可选 `tests:` 摘要 + `tdd:` + `design-delta:`，跨阶段留存）。
+  2. 在票里写 `## Review Digest`（R2 ≤8 行 / R0·R1 ≤4 行，格式见 `phases/report.md`）、覆盖 `## 交接`（阶段 review → qa）、补 `- Review: R0|R1|R2`（中途升档写 `R1→R2（原因）`）与 `- QA: smoke|full`；**不要动 `**Status:**` 行，也不要删除或改写 `## Worker Report`**（收窄后的核心字段：可选 `tests:` 摘要 + `tdd:` + `design-delta:`，跨阶段留存）。
   3. 用端口写状态：`scripts/ticket.sh status <id> --node review --port pass --round "$ROUND" --note "MR !<iid> head <sha>" --local .scratch/<slug>/issues`
      - 有 Blocker → `--port fail`；不可测 → `--port spec`；要人拍板 → `needs-decision` 仍用旧裸状态形式（`scripts/ticket.sh status <id> needs-decision --local .scratch/<slug>/issues`）。
   脚本校验当前 checkout、轮次与状态转移、pull、只提交这张票并推送。看 diff 不要切共享 checkout，见 `phases/context.md`。
-- 交接块必须含 `- QA: smoke` 或 `- QA: full`（定档见 `phases/report.md` 与 `handoff.md` §4.7）；状态仍是 `review-approved`，不新增状态。
+- 交接块必须含 `- Review: R0|R1|R2`（读法见 `agent-runbook.md` §5.2.1；升级写 `R1→R2（原因）`）与 `- QA: smoke` 或 `- QA: full`（定档见 `phases/report.md` 与 `handoff.md` §4.7）；状态仍是 `review-approved`，不新增状态。
 - **释放扫描锁**（每张票收尾都做，不是整轮只做一次）：
   ```bash
   ROUND="$("$HOME/.orca/bin/scan-claim.sh" round review "<项目绝对路径>")"
