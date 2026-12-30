@@ -99,6 +99,7 @@ scripts/
 | `scripts/tests/test-chief-precheck.sh` | `chief-precheck.sh` 自检：plan 过期/指纹去重/输入变化/--force | `test-all.sh` / 人工 | 否 | precheck |
 | `scripts/tests/test-dispatch-once.sh` | `dev-butler/scripts/dispatch-once.sh` 自检：dry-run/派工/幂等/模型单一源/plan-gate 前置（block 不建 run·task·worktree·worker，全局数不再二次比较） | `test-all.sh` / 人工 | 否 | dev |
 | `scripts/tests/test-merge-once.sh` | `merge-butler/scripts/merge-once.sh` 自检：manual 守卫/跨仓/dry-run/关闭流程 | `test-all.sh` / 人工 | 否 | merge |
+| `scripts/tests/test-merge-verify.sh` | `merge-butler/scripts/merge-verify.sh` 自检：兄弟仓 env 透传（主检出探测/注入/已设不覆盖/探测不到不注入/linked worktree/显式映射） | `test-all.sh` / 人工 | 否 | merge |
 | `scripts/tests/test-effective.sh` | `effective.sh` 自检：探测三态/fetch/失败口径/去抖/锁 | `test-all.sh` / 人工 | 否 | effective |
 | `scripts/tests/test-pipeline-launcher.sh` | `scripts/pipeline` 启动器自检：读图物化/缓存/锁/旧路径 | `test-all.sh` / 人工 | 否 | effective |
 | `scripts/tests/test-gate-a.sh` | `gate-a-shadow.sh` 自检：ref 基线/漂移/switch-log/JSON/失败语义 | `test-all.sh` / 人工 | 否 | shadow |
