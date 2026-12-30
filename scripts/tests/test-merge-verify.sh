@@ -84,7 +84,7 @@ make_siblings() {
     case "$name" in
       plugin) mkdir -p "$WORK/$CASE/proj/acme-plugin" ;;
       viewer) mkdir -p "$WORK/$CASE/gitlab/acme-api" ;;
-      nanobot) mkdir -p "$WORK/$CASE/ai-model/acme-lib" ;;
+      lib) mkdir -p "$WORK/$CASE/ai-model/acme-lib" ;;
     esac
   done
 }
@@ -146,7 +146,7 @@ printf 'merge-verify.sh 兄弟仓 env 透传自检（临时仓 + 临时 HOME）\
 section '1. 三个兄弟仓都在：注入生效，结论行格式不变'
 
 new_case 'inject-all'
-make_siblings plugin viewer nanobot
+make_siblings plugin viewer lib
 run_clean
 expect_rc 0 '复测退出 0（结论 PASS）'
 expect_out '^VERIFY PASS sha=[0-9a-f]{8} cmd=' 'VERIFY PASS 结论行格式不变'
@@ -167,7 +167,7 @@ fi
 section '2. 调用方已设：不覆盖，也不在 VERIFY ENV 里重复列'
 
 new_case 'preserve-caller'
-make_siblings plugin viewer nanobot
+make_siblings plugin viewer lib
 CUSTOM="$WORK/$CASE/custom-plugin"
 mkdir -p "$CUSTOM"
 run_with PIPELINE_PLUGIN_DIR="$CUSTOM"
@@ -210,7 +210,7 @@ section '5. linked worktree：仍按主检出的 git-common-dir 找兄弟仓'
 new_case 'linked-worktree'
 LINKED="$WORK/$CASE/linked"
 git -C "$MAIN" worktree add -q -b linked "$LINKED"
-make_siblings plugin viewer nanobot
+make_siblings plugin viewer lib
 run_clean "$LINKED"
 expect_rc 0 'linked worktree 复测退出 0'
 expect_out '^VERIFY PASS sha=[0-9a-f]{8} cmd=' 'VERIFY PASS 结论行格式不变'
