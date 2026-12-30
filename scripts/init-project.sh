@@ -235,7 +235,7 @@ for a in d.get("result",{}).get("automations",[]):
 
 EXISTING_NAMES="$(list_names)"
 has_automation() {
-  printf '%s\n' "$EXISTING_NAMES" | grep -Fxq "$1"
+  grep -Fxq -- "$1" <<<"$EXISTING_NAMES"
 }
 
 automation_id() {
@@ -366,7 +366,7 @@ else
   mkdir -p "$WT_DIR"
   ids="$(auto_ids)"
   for k in dev review qa merge spec; do
-    if ! printf '%s\n' "$ids" | grep -q "^$k="; then
+    if ! grep -q "^$k=" <<<"$ids"; then
       die "拿不到 $k 的 automation UUID（automation 是否创建成功？看 orca automations list）"
     fi
   done
