@@ -2,14 +2,19 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.1 |
-| 生效日期 | 2026-12-24 |
+| 版本 | 1.2 |
+| 生效日期 | 2026-12-30 |
+| 变更说明 | 1.2：标注 2026-12-24 为历史快照；补 2026-12-30 合并后 main 的 test-all 结果与 §3.2 分套表 |
 | 适用范围 | P2.3 干净环境安装验收记录（沙箱模拟） |
 | 维护者 | 工程负责人 |
 
-> 验收日期：2026-12-24  
-> 验收对象：公开仓库当前 `main`（README Quickstart / `bootstrap.sh --demo` / `init-global.sh` / `sync-runtime.sh` / `runtime-health.sh` / `test-all.sh`）  
+> 验收日期：2026-12-24（**历史快照**）
+>
+> 验收对象：公开仓库 `main`（README Quickstart / `bootstrap.sh --demo` / `init-global.sh` / `sync-runtime.sh` / `runtime-health.sh` / `test-all.sh`）
+>
 > 结论：**沙箱模拟的干净 HOME 全流程通过**。真实 Orca UI、真实模型 provider、launchd 实际加载、Slack/飞书通知、GitHub/GitLab MR/PR 未在沙箱中复现，仍需按 §6 在真实干净账号或第二台 Mac 上补一次人工复核。
+>
+> **快照说明**：本文件 §1–§6 的安装体验与数字（24 套 / 2252 断言）是 **2026-12-24 旧快照**，保留作历史记录，不代表当前 `test-all` 结果。**当前结果（2026-12-30）**：在合入票 19 / 20 后的 main（基线 `b69cc8b`）重跑 `./scripts/tests/test-all.sh`，结果为 **30 套通过，0 套失败（断言 3121 通过，0 失败）**，分套明细见 §3.2「当前结果」表。
 
 ## 1. 环境与方法
 
@@ -57,7 +62,7 @@ P2.3 要求「干净 HOME 或另一台 Mac 按 README Quickstart 走一遍」。
 | 3 | `sync-runtime.sh --check` 退出 0 | ✅ 通过 | rc=0；`更新 0，一致 164，缺失 0，不一致 0` |
 | 4 | 全局 automation 创建成功 | ✅ 通过 | 4 条全局 automation 全部创建；`stall.conf` 写入 `automation=auto-3`（桩分配的 id）；`local.orca.zombie-reap.plist` 已写 |
 | 5 | demo 票闭环通过 | ✅ 通过 | 01 走完 `next → claim → in-review → review-approved → ready-to-merge → 勾选验收 → close`，状态 `done`；`next` 前进到 02；`claim 2` 后 02 为 `in-progress`；未勾选验收框直接 `close` 被拒绝 |
-| 6 | `test-all.sh` 全绿 | ✅ 通过 | `24 套通过，0 套失败（断言 2252 通过，0 失败）`；可选插件检出未提供时对应项按设计 SKIP |
+| 6 | `test-all.sh` 全绿 | ✅ 通过 | 旧快照（2026-12-24）：`24 套通过，0 套失败（断言 2252 通过，0 失败）`；当前（2026-12-30，合并后 main）：`30 套通过，0 套失败（断言 3121 通过，0 失败）`；可选插件检出未提供时对应项按设计 SKIP |
 | 7 | `runtime-health.sh --check` ok | ✅ 通过 | rc=0；`models-check: result=ok drift=0 ok=5 unverifiable=8` |
 | 8 | 额外：方法技能 / 工具 / 项目登记 | ✅ 通过 | `~/.agents/skills` 3 个技能（grilling / to-spec / to-tickets）；`~/.orca/bin` 23 个工具；`~/.orca/ticket-watch/demo.conf` 与 `~/.orca/bot-projects.md` 的 `| demo |` 行均就绪 |
 
@@ -73,7 +78,7 @@ P2.3 要求「干净 HOME 或另一台 Mac 按 README Quickstart 走一遍」。
 | 4. 运行时一致性 | `./scripts/sync-runtime.sh --check` | 0 | 0s | `汇总：更新 0，一致 164，缺失 0，不一致 0` |
 | 5. 模型健康检查 | `./scripts/runtime-health.sh --check` | 0 | 0s | `models-check: result=ok drift=0 ok=5 unverifiable=8`（5 条 demo automation 模型 `OK`；7 个 Bot + 未启用的夜间回归为 `UNVERIFIABLE`，属已知限制） |
 | 6. demo 票闭环 | 在 `~/orca-demo` 根目录按 README 执行 `ticket.sh` 命令 | 0 | 2s | `ticket: 01` → `closed 01-demo-ticket.md` → `skip 01: status done` → `ticket: 02` → `claimed 02-demo-ticket.md` |
-| 7. 全量自测 | `./scripts/tests/test-all.sh` | 0 | 约 5–6 分钟 | `24 套通过，0 套失败（断言 2252 通过，0 失败）` |
+| 7. 全量自测 | `./scripts/tests/test-all.sh` | 0 | 约 5–6 分钟 | 旧快照（2026-12-24）：`24 套通过，0 套失败（断言 2252 通过，0 失败）`；当前（2026-12-30）：`30 套通过，0 套失败（断言 3121 通过，0 失败）` |
 
 ### 3.1 `bootstrap.sh --demo` 产物清点
 
@@ -90,6 +95,46 @@ P2.3 要求「干净 HOME 或另一台 Mac 按 README Quickstart 走一遍」。
 | 项目注册表 | `~/.orca/bot-projects.md` 含 `| demo | <沙箱路径>/orca-demo | <realpath> | main |` |
 
 ### 3.2 全量自测分套结果
+
+#### 当前结果（2026-12-30，合并后 main 基线 `b69cc8b`）
+
+复跑命令：`./scripts/tests/test-all.sh`（可选插件检出未提供时 `acme-plugin/scripts/test.sh` 按设计 SKIP）。
+
+| 套件 | 结果 |
+|---|---|
+| `test-acceptance-siblings.sh` | 69 通过，0 失败 |
+| `test-bootstrap.sh` | 102 通过，0 失败 |
+| `test-bot-write-paths.sh` | 119 通过，0 失败 |
+| `test-chief-precheck.sh` | 12 通过，0 失败 |
+| `test-demo-project.sh` | 67 通过，0 失败 |
+| `test-dev-precheck.sh` | 196 通过，0 失败 |
+| `test-dispatch-once.sh` | 133 通过，0 失败 |
+| `test-effective.sh` | 96 通过，0 失败 |
+| `test-gate-a.sh` | 20 通过，0 失败 |
+| `test-init-global.sh` | 74 通过，0 失败 |
+| `test-init-project.sh` | 103 通过，0 失败 |
+| `test-isolation-verdict.sh` | 40 通过，0 失败 |
+| `test-merge-once.sh` | 104 通过，0 失败 |
+| `test-merge-verify.sh` | 42 通过，0 失败 |
+| `test-notify.sh` | 83 通过，0 失败 |
+| `test-pipeline-launcher.sh` | 115 通过，0 失败 |
+| `test-predicates.sh` | 127 通过，0 失败 |
+| `test-qa-tier.sh` | 133 通过，0 失败 |
+| `test-report-check.sh` | 43 通过，0 失败 |
+| `test-review-tier.sh` | 221 通过，0 失败 |
+| `test-runtime-ops.sh` | 120 通过，0 失败 |
+| `test-scan-claim.sh` | 428 通过，0 失败 |
+| `test-scan-compare.sh` | 57 通过，0 失败 |
+| `test-scripts-index.sh` | 86 通过，0 失败 |
+| `test-stall-notify.sh` | 27 通过，0 失败 |
+| `test-stall-watch.sh` | 196 通过，0 失败 |
+| `test-ticket-watch.sh` | 88 通过，0 失败 |
+| `test-ticket.sh` | 175 通过，0 失败 |
+| `test-var-braces.sh` | 1 通过，0 失败 |
+| `test-acceptance.sh` | 44 通过，0 失败 |
+| 汇总 | **30 套通过，0 套失败；断言 3121 通过，0 失败** |
+
+#### 旧快照（2026-12-24，仅作历史记录）
 
 | 套件 | 结果 |
 |---|---|

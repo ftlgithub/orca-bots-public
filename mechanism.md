@@ -2,8 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.0 |
-| 生效日期 | 2026-12-25 |
+| 版本 | 1.1 |
+| 生效日期 | 2026-12-30 |
+| 变更说明 | 1.1：并发闸改按每项目有效上限与项目桶；停滞摘要补分状态阈值/票级冷却/四态/单实例锁并链 runbook |
 | 适用范围 | 单票从 `ready-for-agent` 到 `done` 的运行机制：驱动层、锁、事件加速、停滞观察 |
 | 维护者 | 工程负责人 |
 | 相关文档 | [`workflow.md`](./workflow.md)、[`handoff.md`](./handoff.md)、[`agent-runbook.md`](./agent-runbook.md) |
@@ -128,7 +129,7 @@ orca bot chats                              # run chat 与 Home chat 都在这�
 |---|---|---|---|
 | 1 | automation | precheck 有票 + 抢锁 → 起 session | ≤3 分钟（有监听器 ≤2 秒） |
 | 2 | dev | SCAN 算 frontier（含 Design 门禁、DAG、幂等检查） | 会话内 |
-| 3 | dev | PLAN → 建 run/task → 决定并行度（默认 2） | — |
+| 3 | dev | PLAN → 建 run/task → 决定并行度（按本项目有效上限，默认 2） | — |
 | 4 | dev | DISPATCH → 建 worktree → 派 worker → 票置 `in-progress` | — |
 | 5 | worker | 写代码、跑测试、开 MR，按契约回报 | 6–9 分钟 |
 | 6 | dev（新 chat） | 填 `**MR:**`、置 `in-review`、写 `## 交接` | 由 worker 消息唤醒 |
@@ -185,9 +186,9 @@ orca bot chats                              # run chat 与 Home chat 都在这�
 
 1. **锁**：同一 bot 同一项目同时只有一个 session 在动票
 2. **派工 run 即放锁**：dev 派完就进 DONE、立即 release；锁只覆盖「扫描 + 派工」，不再覆盖 worker 运行的那 6–9 分钟
-3. **并行度 2**：锁放早了，锁本身不再限制并发；改由 PLAN 数在跑的 worker 兜底（`orca orchestration worker-list --json`），本轮最多再派 `2 - 在跑数` 张
+3. **每项目有效上限**：锁放早了，锁本身不再限制并发；改由 PLAN 按每项目有效上限判断，并在派新工前跑只读 `plan-gate`。有效上限 = override `dev_wip` > plan 表 `dev_wip` > `DEV_MAX_WORKERS` 默认 2；worker 按项目桶计数（workspace 父目录名 = slug），全局上限只认 override 的 `global_dev_wip`（没写不封顶）；诊断看 `dev_wip=` / `src=` / `workers=` / `global=`。契约见 [`chief-butler/refs/plan-contract.md`](./chief-butler/refs/plan-contract.md) 与 [`docs/adr/0001-dev-wip-single-source.md`](./docs/adr/0001-dev-wip-single-source.md)。
 
-dev 的 1–3 是配套的：不早放锁，下一班扫描会被堵满 12 分钟；早放锁但不在 PLAN 数 worker，3 分钟一班就会把并发堆到 4+。Review / QA / Merge / Spec 仍按「逐票 release + 重新 claim」。
+dev 的 1–3 是配套的：不早放锁，下一班扫描会被堵满 12 分钟；早放锁但不在 PLAN 按有效上限数项目桶，3 分钟一班就会超过本项目上限。Review / QA / Merge / Spec 仍按「逐票 release + 重新 claim」。
 
 ## 7. 事件监听器（可选加速器）
 
@@ -204,7 +205,7 @@ dev 的 1–3 是配套的：不早放锁，下一班扫描会被堵满 12 分�
 
 自检脚本 `scripts/tests/test-ticket-watch.sh` 用夹具 + 桩覆盖路由、去重、抢锁、失败释放和常驻循环，不触发任何真 automation。配置：`~/.orca/ticket-watch/<slug>.conf`（项目路径 + 每个 bot 的 automation UUID + 轮询间隔），`SCAN_CLAIM_BIN` / `TICKET_WATCH_STATE` 两个环境变量可覆盖桩路径和状态目录（自检脚本就靠它们隔离）。
 
-停滞侧另有 `scripts/stall-watch.sh` + `~/.orca/ticket-watch/stall.conf`：只读 tail `stall.log` 与 `stall-alerts.tsv`，发现未恢复的 STALL 才经 `stall-notify.sh` 触发 chief 告警；不写票、不抢锁、不派 worker。`scripts/shadow-watch.sh` / `gate-a-shadow.sh` 为可选 S3 shadow 检查，不属于主流程。
+停滞侧另有 `scripts/stall-watch.sh` + `~/.orca/ticket-watch/stall.conf`（只读 watchdog，不写票、不抢锁、不派 worker）：按状态分阈值（progress / review / qa / dev / merge，`stall.conf` 可覆盖），票级冷却账本 `stall-cooldown.tsv`，四态 `STALL` / `DEFER` / `PAUSED` / `RECOVERED`，并以 state 目录级单实例锁防多实例静默漏报；只有真正写出的 `STALL` 才经 `stall-notify.sh` 触发 chief 告警。细节与配置见 [`agent-runbook.md`](./agent-runbook.md) §5.9.1。`scripts/shadow-watch.sh` / `gate-a-shadow.sh` 为可选 S3 shadow 检查，不属于主流程。
 
 ## 8. 失败模式与兜底
 

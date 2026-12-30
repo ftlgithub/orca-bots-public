@@ -2,8 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.1 |
-| 生效日期 | 2026-12-25 |
+| 版本 | 1.2 |
+| 生效日期 | 2026-12-30 |
+| 变更说明 | 1.2：dev worker 并行口径改为每项目有效上限 |
 | 适用范围 | 扫描锁/认领锁实现与运行方式（`scan-claim*.sh`、`ticket-watch.sh`、`dev-precheck.sh`） |
 | 维护者 | 工程负责人 |
 
@@ -16,7 +17,7 @@
 ## 1. 一句话
 
 **每个项目、每个 Bot 只有一把锁**（`~/.orca/scan-locks/<项目>-<校验和>/<bot>.lock/`），用来保证「同一个 Bot 在同一个项目上，同一时刻只有一个会话在扫描/派工/收口/写票」。
-并发的不是锁，而是 **dev 派出去的 worker**（最多 2 个，各自 worktree，不持锁）。
+并发的不是锁，而是 **dev 派出去的 worker**（每项目有效上限，默认 2，各自 worktree，不持锁）。
 
 涉及的 Bot（锁短名）：
 
@@ -280,7 +281,7 @@ tail -n 20 ~/.orca/runtime/<project>/effective.jsonl  # 每次 claim/disabled/�
 ## 8. 为什么是项目级一把锁（而 worker 能并行）
 
 - 锁保护的是**票面写入 / 派工 / 状态流转**这类共享写动作（`ticket.sh` 的唯一写入口、`.git` 共享 checkout 的 commit/push、automation 触发），不是「代码开发」本身。多个 dev 会话同时写票/派工会互相覆盖，所以一把 `dev.lock` 把它们串行化。
-- worker 各自在独立 worktree（`/Users/me/orca/workspaces/<project>/<id>-<slug>`）干活、只把成果推分支/开 MR，不改主 checkout 的票面，不持锁，所以可以并行（dev 每轮最多 2 个，`DEV_MAX_WORKERS`）。
+- worker 各自在独立 worktree（`/Users/me/orca/workspaces/<project>/<id>-<slug>`）干活、只把成果推分支/开 MR，不改主 checkout 的票面，不持锁，所以可以并行（dev 每项目有效上限默认 2：override `dev_wip` > plan 表 `dev_wip` > `DEV_MAX_WORKERS`，按项目桶计数，全局上限只认 override `global_dev_wip`）。
 - 同理 review/qa/merge/spec 各自一把项目级锁；不同项目互不阻塞（key 含项目路径校验和），不同 Bot 也互不阻塞（锁名含 bot）。
 - 副作用与对策：
   - 同 Bot 的不同票会互相排队（head-of-line）——如 03 评审 1 小时堵住 05；这是吞吐取舍，改前需评估共享 checkout 写冲突；

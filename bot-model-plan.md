@@ -2,12 +2,12 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.1 |
-| 生效日期 | 2026-12-25 |
+| 版本 | 1.2 |
+| 生效日期 | 2026-12-30 |
 | 适用范围 | Bot 模型分配方案与选型背景；现行矩阵见 §10，模型单一源为 `scripts/model-config.env` |
 | 维护者 | 工程负责人 |
 
-> 状态：**现行矩阵见 §10（2026-12-25 核对，以 `scripts/model-config.env` 为单一源）**。§0–§8 是 2026-12-12 的选型过程与 Go 配额分析，模型值已过时，保留作背景；§9 是变更记录。**改任何模型后必须同步更新 §10 和 §9。**
+> 状态：**现行矩阵见 §10（2026-12-30 核对，以 `scripts/model-config.env` 为单一源）**。§0–§8 是 2026-12-12 的选型过程与 Go 配额分析，模型值已过时，保留作背景；§9 是变更记录。**改任何模型后必须同步更新 §10 和 §9。**
 > 数据来源：`https://opencode.ai/inference/go/v1/models` 与 `/v1/usage`（本机 key 实测，2026-12-12）、
 > `orca-opencode-usage.json`（12-10 至 12-12 实际用量）、`token-usage.md`（每 Bot 中位 token）。
 > 关联：[`token-usage.md`](./token-usage.md)（成本口径）、[`multi-project-setup.md`](./multi-project-setup.md)（项目登记与扫描 automation）。
