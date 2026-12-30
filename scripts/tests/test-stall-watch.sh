@@ -40,6 +40,7 @@ bad() {
   - $CASE: $1${2:+（$2）}"
   printf '  \033[31m✗\033[0m %s\n' "$1"
 }
+note() { printf '  \033[36m·\033[0m %s\n' "$1"; }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 new_case() {
@@ -826,20 +827,16 @@ kill -TERM "$DPID" 2>/dev/null
 wait "$DPID" 2>/dev/null
 [ ! -d "$S/.stall-watch.lock" ] && ok 'SIGTERM 后释放锁' || bad 'SIGTERM 后释放锁' "$(ls -A "$S/.stall-watch.lock" 2>/dev/null)"
 
-if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
-  ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'
-else
-  LEAKED=0
-  for d in "$PROD_HOME/.orca/ticket-watch" "$PROD_HOME/.orca/scan-locks"; do
-    [ -d "$d" ] || continue
-    grep -rIlF "$WORK" "$d" >/dev/null 2>&1 && LEAKED=1
-  done
-  if [ "$LEAKED" -eq 1 ]; then
-    bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' '生产 state 出现本测试临时路径'
-  else
-    ok '测试隔离：生产 state 无本测试临时路径（sha 变动来自常驻 watcher 并发写）'
-  fi
-fi
+PROD_VERDICT="$(prod_state_verdict "$PROD_HOME" "$PROD_BEFORE" "$WORK")"
+PROD_RC=$?
+case "$PROD_RC" in
+  0) ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' ;;
+  3)
+    ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致（sha 变动只在常驻 watcher 的 live 写面，且无测试临时路径）'
+    note "$(printf '%s' "$PROD_VERDICT" | head -1)"
+    ;;
+  *) bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' "$(printf '%s' "$PROD_VERDICT" | head -4)" ;;
+esac
 
 printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

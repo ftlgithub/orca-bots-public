@@ -115,6 +115,7 @@ bad() {
   [ -n "${2:-}" ] && printf '      %s\n' "$2"
 }
 skip() { SKIP=$((SKIP + 1)); printf '  \033[33m-\033[0m SKIP %s\n' "$1"; }
+note() { printf '  \033[36m·\033[0m %s\n' "$1"; }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 # 建一个临时项目：bare remote + 本地检出 + 假 HOME（注册表 / dev-precheck）+ 夹具 automation。
@@ -382,11 +383,16 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
-  ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'
-else
-  bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' '关键 state 被测试改动'
-fi
+PROD_VERDICT="$(prod_state_verdict "$PROD_HOME" "$PROD_BEFORE" "$WORK")"
+PROD_RC=$?
+case "$PROD_RC" in
+  0) ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' ;;
+  3)
+    ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致（sha 变动只在常驻 watcher 的 live 写面，且无测试临时路径）'
+    note "$(printf '%s' "$PROD_VERDICT" | head -1)"
+    ;;
+  *) bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' "$(printf '%s' "$PROD_VERDICT" | head -4)" ;;
+esac
 
 printf '\n\033[1m结果：%d 通过，%d 失败，%d 跳过\033[0m\n' "$PASS" "$FAIL" "$SKIP"
 if [ "$FAIL" -gt 0 ]; then
