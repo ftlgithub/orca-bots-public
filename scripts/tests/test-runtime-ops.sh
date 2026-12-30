@@ -43,18 +43,21 @@ bad() {
   [ -n "${2:-}" ] && printf '      %s\n' "$2"
 }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+plist_detail() { # <file>
+  if [ -f "$1" ]; then cat "$1"; else printf '（缺 %s；目录：%s）' "$1" "$(ls -1 "$(dirname "$1")" 2>/dev/null | tr '\n' ' ')"; fi
+}
 
 expect_rc() {
   if [ "$RC" = "$1" ]; then ok "$2（rc=${RC}）"; else bad "$2" "期望 rc=${1}，实际 rc=${RC}"; fi
 }
 expect_out() {
-  if printf '%s' "$OUT" | grep -qE -- "$1"; then ok "$2"; else bad "$2" "stdout 没有 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; fi
+  if grep -qE -- "$1" <<<"$OUT"; then ok "$2"; else bad "$2" "stdout 没有 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; fi
 }
 expect_no_out() {
-  if printf '%s' "$OUT" | grep -qE -- "$1"; then bad "$2" "stdout 不应出现 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; else ok "$2"; fi
+  if grep -qE -- "$1" <<<"$OUT"; then bad "$2" "stdout 不应出现 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; else ok "$2"; fi
 }
 expect_err() {
-  if printf '%s' "$ERRM" | grep -qE -- "$1"; then ok "$2"; else bad "$2" "stderr 没有 /$1/：$(printf '%s' "$ERRM" | tr '\n' '|')"; fi
+  if grep -qE -- "$1" <<<"$ERRM"; then ok "$2"; else bad "$2" "stderr 没有 /$1/：$(printf '%s' "$ERRM" | tr '\n' '|')"; fi
 }
 
 git_commit() { # repo message
@@ -488,7 +491,7 @@ expect_err '没有改 pipeline.yaml' '给出「不是配置提交」原因'
 CASE='rollback-ok'
 run_rollback --commit "$CONFIG_SHA" --reason 'gate trigger'
 expect_rc 0 '回滚成功退出 0'
-if git -C "$REPO" show HEAD:pipeline.yaml | grep -q 'review: enabled'; then
+if grep -q 'review: enabled' <<<"$(git -C "$REPO" show HEAD:pipeline.yaml)"; then
   ok '配置回到回滚前（review: enabled）'
 else
   bad '配置回到回滚前（review: enabled）' "$(git -C "$REPO" show HEAD:pipeline.yaml)"
@@ -537,7 +540,7 @@ setup_rollback nopush
 REMOTE_BEFORE="$(git -C "$REMOTE" rev-parse main)"
 run_rollback --commit "$CONFIG_SHA" --reason 'local only' --no-push
 expect_rc 0 '--no-push 成功退出 0'
-if git -C "$REPO" show HEAD:pipeline.yaml | grep -q 'review: enabled'; then
+if grep -q 'review: enabled' <<<"$(git -C "$REPO" show HEAD:pipeline.yaml)"; then
   ok '--no-push 本地已 revert（review: enabled）'
 else
   bad '--no-push 本地已 revert（review: enabled）' "$(git -C "$REPO" show HEAD:pipeline.yaml)"
@@ -567,7 +570,7 @@ chmod -R u+w "$REMOTE"
 expect_rc 1 'push 失败退出 1'
 expect_err 'push 失败' '给出 push 失败原因'
 if [ "$(git -C "$REPO" rev-parse --verify --quiet HEAD)" != "$TICKET_SHA" ] &&
-  git -C "$REPO" show HEAD:pipeline.yaml | grep -q 'review: enabled'; then
+  grep -q 'review: enabled' <<<"$(git -C "$REPO" show HEAD:pipeline.yaml)"; then
   ok 'push 失败时本地 revert 已生成（HEAD 前进、配置已回滚）'
 else
   bad 'push 失败时本地 revert 已生成（HEAD 前进、配置已回滚）' "head=$(git -C "$REPO" rev-parse HEAD)"
@@ -686,6 +689,8 @@ WBIN="$WHOME/.orca/bin"
 WWORKBIN="$WIRE/bin"
 WSTUB="$WIRE/stub"
 WREPO="$WIRE/repo"
+# slug 带本次 run 的 PID：label 与 plist 文件名不跨 run 共享。
+WIRE_SLUG="wire-proj-$$"
 WSTATE="$WIRE/orca-state.json"
 mkdir -p "$WHOME/.orca/ticket-watch" "$WHOME/Library/LaunchAgents" "$WBIN" "$WWORKBIN" "$WSTUB" "$WREPO"
 : > "$WHOME/.zshrc"
@@ -732,7 +737,7 @@ run_wire() {
     ORCA_TICKET_WATCH_DIR="$WHOME/.orca/ticket-watch" ORCA_LAUNCH_AGENTS_DIR="$WHOME/Library/LaunchAgents" \
     ORCA_ZSH_GATEWAY_FILE="$WHOME/.zshrc" ORCA_BOT_PROJECTS="$WHOME/.orca/bot-projects.md" \
     INIT_SYNC_RUNTIME="$WSTUB/sync.sh" INIT_REGISTER_PROJECT="$WSTUB/register.sh" ORCA_CMD="$WWORKBIN/orca" \
-    WIRE_ORCA_STATE="$WSTATE" bash "$ROOT/scripts/init-project.sh" wire-proj "$WREPO" "$@" 2>&1)"
+    WIRE_ORCA_STATE="$WSTATE" bash "$ROOT/scripts/init-project.sh" "$WIRE_SLUG" "$WREPO" "$@" 2>&1)"
   RC=$?
 }
 run_wire --watcher zshrc --no-start
@@ -740,13 +745,13 @@ expect_rc 0 'init-project zshrc 模式成功'
 grep -Fq "\"$WBIN/ticket-watch.sh\" --config" "$WHOME/.zshrc" && ok 'zshrc gateway 指向当前 ~/.orca/bin/ticket-watch.sh' || bad 'zshrc gateway 指向当前脚本' "$(cat "$WHOME/.zshrc")"
 run_wire --watcher launchd --no-start
 expect_rc 0 'init-project launchd 模式成功'
-PLIST="$WHOME/Library/LaunchAgents/local.orca.ticket-watch.wire-proj.plist"
-grep -Fq "<string>$WBIN/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && ok 'plist 指向当前 ~/.orca/bin/ticket-watch.sh' || bad 'plist 指向当前脚本' "$(cat "$PLIST" 2>/dev/null)"
+PLIST="$WHOME/Library/LaunchAgents/local.orca.ticket-watch.$WIRE_SLUG.plist"
+grep -Fq "<string>$WBIN/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && ok 'plist 指向当前 ~/.orca/bin/ticket-watch.sh' || bad 'plist 指向当前脚本' "$(plist_detail "$PLIST")"
 PLIST_SHA1="$(shasum -a 256 "$PLIST" | awk '{print $1}')"
 run_wire --watcher launchd --no-start
 expect_rc 0 'launchd 重复跑成功'
 PLIST_SHA2="$(shasum -a 256 "$PLIST" | awk '{print $1}')"
-[ "$PLIST_SHA1" = "$PLIST_SHA2" ] && ok 'plist 重复生成内容幂等' || bad 'plist 重复生成内容幂等'
+[ "$PLIST_SHA1" = "$PLIST_SHA2" ] && ok 'plist 重复生成内容幂等' || bad 'plist 重复生成内容幂等' "sha1=$PLIST_SHA1 sha2=$PLIST_SHA2 $(plist_detail "$PLIST")"
 
 # ===========================================================================
 printf '\n'

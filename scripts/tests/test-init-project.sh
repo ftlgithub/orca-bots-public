@@ -34,6 +34,9 @@ bad() {
 }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 new_case() { CASE="$1"; printf '\n-- %s\n' "$1"; }
+plist_detail() { # <file>：失败时给出实际内容，文件缺失时给出目录清单而不是空串
+  if [ -f "$1" ]; then cat "$1"; else printf '（缺 %s；目录：%s）' "$1" "$(ls -1 "$ORCA_LAUNCH_AGENTS_DIR" 2>/dev/null | tr '\n' ' ')"; fi
+}
 
 # --- 临时环境 --------------------------------------------------------------
 export HOME="$WORK/home"
@@ -207,7 +210,7 @@ run demo-proj "$PROJ" --dry-run
 grep -q '^sync .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 sync-runtime 传了 --dry-run' || bad 'dry-run 应给 sync-runtime 传 --dry-run'
 grep -q '^register .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 register 传了 --dry-run' || bad 'dry-run 应给 register 传 --dry-run'
 grep -q '^create' "$STUB_CALLS" && bad 'dry-run 不应建 automation' || ok 'dry-run 未建 automation'
-[ -e "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist" ] && bad 'dry-run 不应写 plist' || ok 'dry-run 未写 plist'
+[ -e "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist" ] && bad 'dry-run 不应写 plist' "$(plist_detail "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist")" || ok 'dry-run 未写 plist'
 
 # --- 真实运行（--no-start）--------------------------------------------------
 section '真实运行：5 条 automation + conf + zshrc 网关'
@@ -260,7 +263,7 @@ AFTER="$(grep -c '^create' "$STUB_CALLS")"
 [ "$(grep -c '^# >>> orca ticket-watch gateway' "$ORCA_ZSH_GATEWAY_FILE")" -eq 1 ] && ok 'zshrc 网关块不重复追加' || bad 'zshrc 网关块重复'
 grep -Fq "\"$WORK/stub/ticket-watch.sh\" --config" "$ORCA_ZSH_GATEWAY_FILE" && ok '重跑更新 gateway 指向当前脚本' || bad '重跑未更新 gateway 脚本路径'
 grep -q '/old/bin/ticket-watch.sh' "$ORCA_ZSH_GATEWAY_FILE" && bad 'gateway 旧路径已清掉' || ok 'gateway 旧路径已清掉'
-printf '%s\n' "$OUT" | grep -q '已更新 .*ticket-watch 网关块' && ok '输出写明原位更新 gateway 块' || bad '输出应写明更新 gateway 块' "$OUT"
+grep -q '已更新 .*ticket-watch 网关块' <<<"$OUT" && ok '输出写明原位更新 gateway 块' || bad '输出应写明更新 gateway 块' "$OUT"
 
 # --- 网关块只喂 ticket-watch 该吃的 conf --------------------------------------
 section '网关块跳过 stall.conf'
@@ -274,9 +277,9 @@ i, j = text.find(start), text.find(end)
 sys.stdout.write(text[i:j + len(end)] if i >= 0 and j > i else '')
 PY
 )"
-printf '%s\n' "$GW_BLOCK" | grep -Eq '\$\{_tw_conf:t\}[[:space:]]*==[[:space:]]*stall\.conf.*continue' \
+grep -Eq '\$\{_tw_conf:t\}[[:space:]]*==[[:space:]]*stall\.conf.*continue' <<<"$GW_BLOCK" \
   && ok '块内按 basename 判定跳过 stall.conf' || bad '块内缺 stall.conf 跳过判定' "$GW_BLOCK"
-printf '%s\n' "$GW_BLOCK" | grep -q 'stall-watch' \
+grep -q 'stall-watch' <<<"$GW_BLOCK" \
   && ok '跳过处有注释说明归 stall-watch' || bad '跳过处缺解释注释' "$GW_BLOCK"
 GW_LEAK="$(printf '%s\n' "$GW_BLOCK" | grep -F -- '--config' | grep -F 'stall.conf')"
 [ -z "$GW_LEAK" ] && ok '块内没有把 stall.conf 传给 --config 的形态' || bad '块内把 stall.conf 传给 --config' "$GW_LEAK"
@@ -328,29 +331,31 @@ grep -q '^create	退回票分诊 · demo-nightly	spec-butler	opencode/custom-spe
 section 'watcher 模式'
 new_case 'launchd'
 : > "$STUB_CALLS"
-LAUNCH_PROJ="$WORK/repo/launch-proj"
+# slug 带本次 run 的 PID：label 与 plist 文件名不跨 run 共享，同机并发不会互相覆盖。
+LAUNCH_SLUG="launch-proj-$$"
+LAUNCH_PROJ="$WORK/repo/$LAUNCH_SLUG"
 mkproj "$LAUNCH_PROJ"
-run launch-proj "$LAUNCH_PROJ" --watcher launchd --no-start
+run "$LAUNCH_SLUG" "$LAUNCH_PROJ" --watcher launchd --no-start
 [ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
-PLIST="$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.launch-proj.plist"
-[ -f "$PLIST" ] && ok '已写 plist' || bad '缺 plist'
-grep -q '<string>local.orca.ticket-watch.launch-proj</string>' "$PLIST" 2>/dev/null && ok 'plist Label' || bad 'plist Label 不对'
-grep -q "$ORCA_TICKET_WATCH_DIR/launch-proj.conf" "$PLIST" 2>/dev/null && ok 'plist 指向 conf' || bad 'plist 未指向 conf'
-grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && ok 'plist 指向当前 WATCH_BIN' || bad 'plist 未指向当前脚本' "$(grep -n 'ticket-watch.sh' "$PLIST" 2>/dev/null)"
+PLIST="$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.$LAUNCH_SLUG.plist"
+[ -f "$PLIST" ] && ok '已写 plist' || bad '缺 plist' "$(plist_detail "$PLIST")"
+grep -qF "<string>local.orca.ticket-watch.$LAUNCH_SLUG</string>" "$PLIST" 2>/dev/null && ok 'plist Label' || bad 'plist Label 不对' "$(plist_detail "$PLIST")"
+grep -qF "$ORCA_TICKET_WATCH_DIR/$LAUNCH_SLUG.conf" "$PLIST" 2>/dev/null && ok 'plist 指向 conf' || bad 'plist 未指向 conf' "$(plist_detail "$PLIST")"
+grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && ok 'plist 指向当前 WATCH_BIN' || bad 'plist 未指向当前脚本' "$(plist_detail "$PLIST")"
 grep -q '^launchctl bootstrap' "$STUB_CALLS" && bad '--no-start 不应 bootstrap' || ok '--no-start 未 bootstrap'
 PLIST_SHA1="$(shasum -a 256 "$PLIST" | awk '{print $1}')"
-run launch-proj "$LAUNCH_PROJ" --watcher launchd --no-start
+run "$LAUNCH_SLUG" "$LAUNCH_PROJ" --watcher launchd --no-start
 [ "$RC" -eq 0 ] && ok 'launchd 重跑 exit 0' || bad 'launchd 重跑 exit 0' "rc=$RC"
 PLIST_SHA2="$(shasum -a 256 "$PLIST" | awk '{print $1}')"
-[ "$PLIST_SHA1" = "$PLIST_SHA2" ] && ok '重复跑 plist 内容不变（幂等）' || bad '重复跑 plist 内容变了'
-printf '%s\n' "$OUT" | grep -q 'plist 已是最新' && ok '重复跑提示 plist 已是最新' || bad '重复跑应提示 plist 已是最新' "$OUT"
+[ "$PLIST_SHA1" = "$PLIST_SHA2" ] && ok '重复跑 plist 内容不变（幂等）' || bad '重复跑 plist 内容变了' "sha1=$PLIST_SHA1 sha2=$PLIST_SHA2 $(plist_detail "$PLIST")"
+grep -q 'plist 已是最新' <<<"$OUT" && ok '重复跑提示 plist 已是最新' || bad '重复跑应提示 plist 已是最新' "$OUT"
 # 脚本路径变更时 plist 要原位更新到当前脚本
 ALT_TW="$WORK/stub/ticket-watch-alt.sh"
 cp "$WORK/stub/ticket-watch.sh" "$ALT_TW"; chmod +x "$ALT_TW"
-OUT="$(PATH="$WORK/bin:$PATH" INIT_TICKET_WATCH="$ALT_TW" "$INIT" launch-proj "$LAUNCH_PROJ" --watcher launchd --no-start 2>&1)"; RC=$?
+OUT="$(PATH="$WORK/bin:$PATH" INIT_TICKET_WATCH="$ALT_TW" "$INIT" "$LAUNCH_SLUG" "$LAUNCH_PROJ" --watcher launchd --no-start 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && ok '换脚本路径重跑 exit 0' || bad '换脚本路径重跑 exit 0' "rc=$RC"
-grep -Fq "<string>$ALT_TW</string>" "$PLIST" 2>/dev/null && ok 'plist 原位更新到当前脚本' || bad 'plist 未更新到当前脚本'
-grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && bad 'plist 旧脚本路径已清掉' || ok 'plist 旧脚本路径已清掉'
+grep -Fq "<string>$ALT_TW</string>" "$PLIST" 2>/dev/null && ok 'plist 原位更新到当前脚本' || bad 'plist 未更新到当前脚本' "$(plist_detail "$PLIST")"
+grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && bad 'plist 旧脚本路径已清掉' "$(plist_detail "$PLIST")" || ok 'plist 旧脚本路径已清掉'
 
 new_case 'TCC auto'
 : > "$STUB_CALLS"
@@ -358,7 +363,7 @@ TCC_PROJ="$HOME/Documents/tcc-proj"
 mkproj "$TCC_PROJ"
 run tcc-proj "$TCC_PROJ" --no-start
 [ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
-printf '%s\n' "$OUT" | grep -q 'watcher 模式：zshrc' && ok 'Documents 下自动选 zshrc' || bad '应自动选 zshrc' "$(printf '%s\n' "$OUT" | grep 'watcher 模式')"
+grep -q 'watcher 模式：zshrc' <<<"$OUT" && ok 'Documents 下自动选 zshrc' || bad '应自动选 zshrc' "$(grep 'watcher 模式' <<<"$OUT")"
 
 new_case 'watcher none'
 : > "$STUB_CALLS"
@@ -373,7 +378,7 @@ mkproj "$IGN_PROJ"
 printf '.scratch\n' > "$IGN_PROJ/.gitignore"
 run ignored-proj "$IGN_PROJ" --no-start
 [ "$RC" -ne 0 ] && ok 'exit 非 0' || bad '应失败'
-printf '%s\n' "$OUT" | grep -q '被 .gitignore 忽略' && ok '提示被忽略' || bad '应提示 .scratch 被忽略' "$OUT"
+grep -q '被 .gitignore 忽略' <<<"$OUT" && ok '提示被忽略' || bad '应提示 .scratch 被忽略' "$OUT"
 
 # --- 非 main 默认分支：显式 branch 与 origin/HEAD 不一致时 WARN + 修复指引 ----------------
 section '非 main 默认分支：显式 branch 与 origin/HEAD 不一致'
@@ -386,10 +391,10 @@ git -C "$BRANCH_PROJ" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/
 : > "$STUB_CALLS"
 run branch-proj "$BRANCH_PROJ" sync/v0.4.2 --watcher zshrc --no-start
 [ "$RC" -eq 0 ] && ok '显式非 main 分支初始化 exit 0' || bad '显式非 main 分支初始化应 exit 0' "rc=$RC $OUT"
-printf '%s\n' "$OUT" | grep -q 'WARN: 默认分支不一致.*sync/v0\.4\.2.*origin/HEAD 指向 main' && ok '显式 branch 与 origin/HEAD 不一致打印 WARN' || bad '应打印默认分支不一致 WARN' "$OUT"
-printf '%s\n' "$OUT" | grep -q 'remote set-head origin sync/v0\.4\.2' && ok 'WARN 给出 set-head origin <branch> 修复命令' || bad 'WARN 缺修复命令' "$OUT"
-printf '%s\n' "$OUT" | grep -q '不要用 -a' && ok 'WARN 提醒不要用 set-head -a' || bad 'WARN 缺不要用 -a 提醒' "$OUT"
-printf '%s\n' "$OUT" | grep -q '已自动对齐本地 origin/HEAD' && ok 'init 非 dry-run 自动对齐本地 origin/HEAD' || bad '未自动对齐本地 origin/HEAD' "$OUT"
+grep -q 'WARN: 默认分支不一致.*sync/v0\.4\.2.*origin/HEAD 指向 main' <<<"$OUT" && ok '显式 branch 与 origin/HEAD 不一致打印 WARN' || bad '应打印默认分支不一致 WARN' "$OUT"
+grep -q 'remote set-head origin sync/v0\.4\.2' <<<"$OUT" && ok 'WARN 给出 set-head origin <branch> 修复命令' || bad 'WARN 缺修复命令' "$OUT"
+grep -q '不要用 -a' <<<"$OUT" && ok 'WARN 提醒不要用 set-head -a' || bad 'WARN 缺不要用 -a 提醒' "$OUT"
+grep -q '已自动对齐本地 origin/HEAD' <<<"$OUT" && ok 'init 非 dry-run 自动对齐本地 origin/HEAD' || bad '未自动对齐本地 origin/HEAD' "$OUT"
 [ "$(git -C "$BRANCH_PROJ" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" = 'refs/remotes/origin/sync/v0.4.2' ] && ok '本地 origin/HEAD 已对齐 sync/v0.4.2（不改远端默认）' || bad '本地 origin/HEAD 未对齐' "$(git -C "$BRANCH_PROJ" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null)"
 CONF2="$ORCA_TICKET_WATCH_DIR/branch-proj.conf"
 grep -qx 'default_branch=sync/v0.4.2' "$CONF2" 2>/dev/null && ok 'watcher conf 写 default_branch=sync/v0.4.2' || bad 'watcher conf default_branch 不对' "$(cat "$CONF2" 2>/dev/null)"
@@ -457,7 +462,7 @@ new_case '--sync --dry-run 不写盘'
 run sync-proj "$SYNC_PROJ" --sync --watcher zshrc --no-start --dry-run
 [ "$RC" -eq 0 ] && ok 'dry-run exit 0' || bad 'dry-run 应 exit 0' "rc=$RC $OUT"
 grep -q '^edit' "$STUB_CALLS" && bad 'dry-run 不应 edit automation' || ok 'dry-run 未 edit automation'
-printf '%s\n' "$OUT" | grep -q '（dry-run）会更新' && ok 'dry-run 提示将更新 automation' || bad 'dry-run 应提示更新' "$OUT"
+grep -q '（dry-run）会更新' <<<"$OUT" && ok 'dry-run 提示将更新 automation' || bad 'dry-run 应提示更新' "$OUT"
 
 section 'sync-project.sh 按 slug 查注册表'
 SYNC_WRAP="$ROOT/scripts/sync-project.sh"
@@ -467,13 +472,13 @@ if [ -x "$SYNC_WRAP" ]; then
   new_case '未知 slug'
   OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG" "$SYNC_WRAP" no-such 2>&1)"; RC=$?
   [ "$RC" -ne 0 ] && ok '未知 slug exit 非 0' || bad '未知 slug 应失败'
-  printf '%s\n' "$OUT" | grep -q '未在注册表登记' && ok '未知 slug 明确报错' || bad '未知 slug 报错不清' "$OUT"
+  grep -q '未在注册表登记' <<<"$OUT" && ok '未知 slug 明确报错' || bad '未知 slug 报错不清' "$OUT"
   new_case '按 slug 调用 init-project --sync'
   : > "$STUB_CALLS"
   OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG" "$SYNC_WRAP" sync-proj --dry-run --no-start 2>&1)"; RC=$?
   [ "$RC" -eq 0 ] && ok 'sync-project exit 0' || bad 'sync-project 应 exit 0' "rc=$RC $OUT"
-  printf '%s\n' "$OUT" | grep -q '（dry-run）会更新' && ok 'wrapper 走到 --sync 路径' || bad 'wrapper 未走 --sync' "$OUT"
-  printf '%s\n' "$OUT" | grep -q 'WARN' && bad '分支一致时不应 WARN' "$OUT" || ok '分支一致时无 WARN'
+  grep -q '（dry-run）会更新' <<<"$OUT" && ok 'wrapper 走到 --sync 路径' || bad 'wrapper 未走 --sync' "$OUT"
+  grep -q 'WARN' <<<"$OUT" && bad '分支一致时不应 WARN' "$OUT" || ok '分支一致时无 WARN'
 
   new_case 'sync-project：注册表 default_branch 与 origin/HEAD 不一致 WARN'
   git -C "$SYNC_PROJ" update-ref refs/remotes/origin/main HEAD 2>/dev/null || true
@@ -483,16 +488,16 @@ if [ -x "$SYNC_WRAP" ]; then
   : > "$STUB_CALLS"
   OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG2" "$SYNC_WRAP" sync-proj --dry-run --no-start 2>&1)"; RC=$?
   [ "$RC" -eq 0 ] && ok 'sync-project 分支不一致 dry-run exit 0' || bad 'sync-project 应 exit 0' "rc=$RC $OUT"
-  printf '%s\n' "$OUT" | grep -q 'WARN: sync-project: 注册表 default_branch=sync/v0\.4\.2 与本地 origin/HEAD=main 不一致' && ok 'sync-project 打印注册表 vs origin/HEAD WARN' || bad 'sync-project 缺 WARN' "$OUT"
-  printf '%s\n' "$OUT" | grep -q 'remote set-head origin sync/v0\.4\.2' && ok 'sync-project WARN 给出修复命令' || bad 'sync-project WARN 缺修复命令' "$OUT"
+  grep -q 'WARN: sync-project: 注册表 default_branch=sync/v0\.4\.2 与本地 origin/HEAD=main 不一致' <<<"$OUT" && ok 'sync-project 打印注册表 vs origin/HEAD WARN' || bad 'sync-project 缺 WARN' "$OUT"
+  grep -q 'remote set-head origin sync/v0\.4\.2' <<<"$OUT" && ok 'sync-project WARN 给出修复命令' || bad 'sync-project WARN 缺修复命令' "$OUT"
   grep -q "^register .*add sync-proj $SYNC_PROJ sync/v0\.4\.2" "$STUB_CALLS" && ok 'sync-project 把注册表分支传给 init --sync' || bad 'sync-project 未传注册表分支' "$(cat "$STUB_CALLS")"
   [ "$(git -C "$SYNC_PROJ" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" = 'refs/remotes/origin/main' ] && ok '--dry-run 不改本地 origin/HEAD' || bad '--dry-run 不应改 origin/HEAD'
 
   new_case 'init-project --sync 无显式分支时保留注册表分支并 WARN'
   OUT="$(PATH="$WORK/bin:$PATH" ORCA_BOT_PROJECTS="$REG2" "$INIT" sync-proj "$SYNC_PROJ" --sync --dry-run --no-start 2>&1)"; RC=$?
   [ "$RC" -eq 0 ] && ok 'init --sync dry-run exit 0' || bad 'init --sync 应 exit 0' "rc=$RC $OUT"
-  printf '%s\n' "$OUT" | grep -q '本次采用 sync/v0\.4\.2.*origin/HEAD 指向 main' && ok 'init --sync 从注册表保留 sync/v0.4.2 并 WARN' || bad 'init --sync 未保留注册表分支/WARN' "$OUT"
-  printf '%s\n' "$OUT" | grep -q 'remote set-head origin sync/v0\.4\.2' && ok 'init --sync WARN 给出修复命令' || bad 'init --sync WARN 缺修复命令' "$OUT"
+  grep -q '本次采用 sync/v0\.4\.2.*origin/HEAD 指向 main' <<<"$OUT" && ok 'init --sync 从注册表保留 sync/v0.4.2 并 WARN' || bad 'init --sync 未保留注册表分支/WARN' "$OUT"
+  grep -q 'remote set-head origin sync/v0\.4\.2' <<<"$OUT" && ok 'init --sync WARN 给出修复命令' || bad 'init --sync WARN 缺修复命令' "$OUT"
 else
   bad 'scripts/sync-project.sh 不存在或不可执行'
 fi

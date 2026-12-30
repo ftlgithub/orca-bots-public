@@ -50,10 +50,12 @@ run() {
 
 expect_rc() { if [ "$RC" = "$1" ]; then ok "$2（rc=${RC}）"; else bad "$2" "期望 rc=$1 实际 rc=${RC}；out=$(printf '%s' "$OUT" | tr '\n' '|') err=$(printf '%s' "$ERR" | tr '\n' '|')"; fi; }
 expect_out() {
-  if printf '%s' "$OUT" | grep -qE -- "$1"; then ok "$2"; else bad "$2" "输出里没有 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; fi
+  # herestring 而不是管道喂 grep -q：grep -q 命中即退出会让写端拿到 EPIPE，
+  # pipefail 把整条管道判成 141，文本明明匹配也会走失败分支（并发负载下必现）。
+  if grep -qE -- "$1" <<<"$OUT"; then ok "$2"; else bad "$2" "输出里没有 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; fi
 }
 expect_no_out() {
-  if printf '%s' "$OUT" | grep -qE -- "$1"; then bad "$2" "输出里不该有 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; else ok "$2"; fi
+  if grep -qE -- "$1" <<<"$OUT"; then bad "$2" "输出里不该有 /$1/：$(printf '%s' "$OUT" | tr '\n' '|')"; else ok "$2"; fi
 }
 expect_file() { # <file> <grep pattern> <desc>
   if grep -qE -- "$2" "$1" 2>/dev/null; then ok "$3"; else bad "$3" "文件 $1 没有 /$2/"; fi
