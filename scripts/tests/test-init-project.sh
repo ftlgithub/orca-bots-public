@@ -441,12 +441,15 @@ import json, sys
 s = json.load(open(sys.argv[1], encoding='utf-8'))
 by = {a['name']: a for a in s['result']['automations']}
 checks = [
-    ('Frontier 扫描 · sync-proj', ['project: sync-proj', 'dev.lock', '不驻留等 worker'], sys.argv[2]),
-    ('待评审扫描 · sync-proj', ['--adopt'], sys.argv[3]),
-    ('待验收扫描 · sync-proj', ['qa-tier.sh suggest', 'qa-tier.sh budget'], sys.argv[4]),
-    ('待合并扫描 · sync-proj', ['--adopt'], sys.argv[5]),
+    ('Frontier 扫描 · sync-proj', ['project: sync-proj', 'dev.lock', '不驻留等 worker', 'dev_wip=', 'src=', 'workers=', 'global='], sys.argv[2]),
+    ('待评审扫描 · sync-proj', ['--adopt', '本 session 最多 2 张'], sys.argv[3]),
+    ('待验收扫描 · sync-proj', ['qa-tier.sh suggest', 'qa-tier.sh budget', '本 session 最多 2 张'], sys.argv[4]),
+    ('待合并扫描 · sync-proj', ['--adopt', '本 session 最多 2 张'], sys.argv[5]),
     ('退回票分诊 · sync-proj', ['## Owner 裁定', '--adopt'], sys.argv[6]),
 ]
+forbidden = {
+    'Frontier 扫描 · sync-proj': ['合计不超过 2'],
+}
 for name, needles, model in checks:
     a = by.get(name)
     assert a, name
@@ -454,6 +457,8 @@ for name, needles, model in checks:
     assert a.get('prompt', '') != 'OLD PROMPT'
     for n in needles:
         assert n in a['prompt'], (name, n)
+    for f in forbidden.get(name, []):
+        assert f not in a['prompt'], (name, f)
     assert a['bot']['agentSetup']['launch']['model'] == model, (name, a['bot']['agentSetup']['launch']['model'], model)
 PY
 

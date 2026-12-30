@@ -286,7 +286,7 @@ create_one() {
 }
 
 DEV_PROMPT='project: __SLUG__
-本会话由 Frontier 扫描 automation 唤醒时，precheck 已经抢到 dev.lock（precheck exit 0 才会唤醒你）。不要再跑 dev-precheck.sh，也不要再 scan-claim.sh claim——锁由你继承。直接按 SOUL 的 SCAN 派工：本轮最多 2 张，且与已在跑的 worker 合计不超过 2。每张处理完立即 release；要派下一张时再 claim 一次，拿到后继续。空跑或全部 blocked 也要先 release 再停。若你是被 worker 完成 / owner 消息唤醒、而不是本 automation，则按 SOUL 自己 claim。只有 in-progress 超时的对账唤醒 → 不派工，读票末尾「交接」+ 看 worker 状态，收口或升级。要 owner 拍板的事一律建 item，不在 chat 里问。派完即结束，不驻留等 worker。仓库路径见 ~/.orca/bot-projects.md。'
+本会话由 Frontier 扫描 automation 唤醒时，precheck 已经抢到 dev.lock（precheck exit 0 才会唤醒你）。不要再跑 dev-precheck.sh，也不要再 scan-claim.sh claim——锁由你继承。直接按 SOUL 的 SCAN 派工：并行度按本项目有效上限（override `dev_wip` > plan 表 `dev_wip` > `DEV_MAX_WORKERS` 默认 2；全局上限只认 override 的 `global_dev_wip`，没写不封顶），以 precheck / plan-gate 诊断（`dev_wip=` / `src=` / `workers=` / `global=`）为准；满员就 release 收工。每张处理完立即 release；要派下一张时再 claim 一次，拿到后继续。空跑或全部 blocked 也要先 release 再停。若你是被 worker 完成 / owner 消息唤醒、而不是本 automation，则按 SOUL 自己 claim。只有 in-progress 超时的对账唤醒 → 不派工，读票末尾「交接」+ 看 worker 状态，收口或升级。要 owner 拍板的事一律建 item，不在 chat 里问。派完即结束，不驻留等 worker。仓库路径见 ~/.orca/bot-projects.md。'
 REVIEW_PROMPT='project: __SLUG__
 评审 in-review 的票，本 session 最多 2 张：读 MR、留证据、把票置 review-approved 或 changes-requested；开工先跑 `claim review in-review <项目绝对路径> --adopt`（看到 locked 也先 claim 接管，无主预抢锁会被认领）；exit 0 继续；被拒（已有主人/活跃 session）才停手、不动票面。 每张处理完立即 release，再 claim 下一张；无票就停。'
 QA_PROMPT='project: __SLUG__
