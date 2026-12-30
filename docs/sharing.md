@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.1 |
-| 生效日期 | 2026-12-25 |
+| 版本 | 1.2 |
+| 生效日期 | 2026-12-30 |
 | 适用范围 | 分享与安装边界：需要自备什么、什么不能跨机器复制 |
 | 维护者 | 工程负责人 |
 
@@ -43,7 +43,7 @@ Bot 的对话记忆、automation UUID、项目注册表、认领锁全部是**�
 | 通知 / webhook / 第三方 token | 各服务自己的密钥管理 | 可选 | 谁使用谁申请；不要写进仓库、automation prompt 共享包或 `docs/` |
 | 仓库里没有的东西 | — | — | 仓库**不包含**任何真实 token、私钥、workspace id、automation UUID 或他人的项目路径 |
 
-> 模型没有 fallback 链：`model-config.env` 里的每个 id 都必须在自己账号下可用，否则对应 Bot/automation 会启动失败。改完模型后按 README「日常操作」同步。
+> 模型没有 fallback 链：`model-config.env` 里的每个 id 都必须在自己账号下可用，否则对应 Bot/automation 会启动失败。改完模型后按 README「日常操作」同步。语义提示：QA 需看图，`QA_BOT_MODEL` 必须指向支持图像输入的模型变量（示例 `MODEL_HY4_FLASH`）；`MODEL_SPEC_FLASH` 派生自 `MODEL_DEEPSEEK_FLASH`。
 
 ## 4. 不要复制什么（跨机器 / 跨账号）
 

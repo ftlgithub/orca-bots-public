@@ -2,8 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.1 |
-| 生效日期 | 2026-12-25 |
+| 版本 | 1.2 |
+| 生效日期 | 2026-12-30 |
+| 变更说明 | 1.2：删除 DEV_PROMPT 旧并发口径备注，停滞说明指向现行实现 |
 | 适用范围 | 给配置 agent 的运行时同步、项目登记、automation 创建与自检操作 |
 | 维护者 | 工程负责人 |
 | 相关文档 | [`workflow.md`](./workflow.md)、[`multi-project-setup.md`](./multi-project-setup.md)、[`handoff.md`](./handoff.md) |
@@ -768,7 +769,6 @@ bash "$HOME/.orca/bots/dev-butler/scripts/plan-gate.sh" <项目绝对路径>; ec
 
 - plan 头部 `# global_dev_wip: <n>`：chief 不再写，读取方不再读，老 plan 里残留也不生效；不需要批量清洗。
 - 任何“全局 busy 达到 3 就整库停”的旧闸门：已删。一个项目满员不会拦另一个项目；要限制全局就写 `global_dev_wip`。
-- automation prompt 里写死的“合计不超过 2”：以 precheck / plan-gate 的诊断行为准（§5.1 已改）。
 
 > 运行时副本：`~/.orca/bin/predicates.sh`、`~/.orca/bin/dev-precheck.sh`、`~/.orca/bots/dev-butler/scripts/plan-gate.sh` 由 `./scripts/sync-runtime.sh` 部署。改语义的票合并后要同步一次再让新扫描生效（只读比对用 `./scripts/sync-runtime.sh --check`）。
 

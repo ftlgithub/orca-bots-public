@@ -21,4 +21,4 @@ ROUND="$("$HOME/.orca/bin/scan-claim.sh" round dev "<项目绝对路径>")"
 ```bash
 "$HOME/.orca/bin/scan-claim.sh" claim dev 'ready-for-agent|changes-requested' "<项目绝对路径>" || exit 0
 ```
-本轮最多派 2 张，且与已在跑的 worker 合计不超过 2；满了就 release 完直接结束。
+并行度按本项目有效上限（override `dev_wip` > plan 表 `dev_wip` > `DEV_MAX_WORKERS` 默认 2；全局上限只认 override 的 `global_dev_wip`）与项目桶计数，以 precheck / plan-gate 诊断（`dev_wip=` / `src=` / `workers=` / `global=`）为准；满员就 release 完直接结束。

@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.2 |
-| 生效日期 | 2026-12-25 |
+| 版本 | 1.3 |
+| 生效日期 | 2026-12-30 |
 | 适用范围 | 公开仓库总览：8 个 Bot、运行时脚本、全局 automation 与安装方式 |
 | 维护者 | 工程负责人 |
 | 流程总览 | [`workflow.md`](./workflow.md) |
@@ -151,7 +151,7 @@ $EDITOR scripts/model-config.env   # 改成你 Orca 账号下真实可用的 pro
 ./scripts/preflight.sh             # 不再是作者示例 provider 时 WARN 消失
 ```
 
-改完模型只走同步命令（`sync-runtime.sh` / `init-global.sh --sync` / `sync-project.sh <slug>`），不要直接改 live automation 或 Bot 配置；Orca 没有模型 fallback 链。
+改完模型只走同步命令（`sync-runtime.sh` / `init-global.sh --sync` / `sync-project.sh <slug>`），不要直接改 live automation 或 Bot 配置；Orca 没有模型 fallback 链。语义提示：QA 需看图，`QA_BOT_MODEL` 必须指向支持图像输入的模型变量（示例 `MODEL_HY4_FLASH`）；`MODEL_SPEC_FLASH` 派生自 `MODEL_DEEPSEEK_FLASH`，改基础 flash 会自动联动 spec。
 
 先跑一次体检：
 
