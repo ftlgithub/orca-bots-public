@@ -24,7 +24,7 @@ OPTIONAL_BOTS="architect-butler chief-butler design-butler"
 
 # 运行时工具清单（唯一一份）：读取器、启动器、health、rollback 与既有小工具。
 # sync-runtime 只按这张表安装；新增运行时脚本改这里，--check 缺文件即失败。
-RUNTIME_TOOLS="scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh dev-precheck.sh chief-precheck.sh ticket-brief.sh effective.sh runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh pipeline"
+RUNTIME_TOOLS="scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh review-tier.sh dev-precheck.sh chief-precheck.sh ticket-brief.sh effective.sh runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh pipeline"
 
 is_optional() {
   case " $OPTIONAL_BOTS " in
@@ -172,6 +172,7 @@ fi
 #   report-classify.sh   worker 回报分类（body status: 为准，收口前校验）
 #   review-gate.sh       review 置 review-approved 前的未 resolve thread 预闸
 #   qa-tier.sh           QA 分档建议 + 预算计时器（item 93；只读，不改票面 Status）
+#   review-tier.sh       review 风险定级 R0/R1/R2（只读，不改票面 Status）
 #   scan-claim.sh        扫描认领锁 / 卡票对账（sibling：scan-claim-lock/effective/claim.sh、scan-claim-json.py、predicates.sh）
 #   dev-precheck.sh      dev 的扫描 precheck 包装（worker 闸门 + claim + claim-stale）
 #   ticket-brief.sh      review/qa 的取证（票面 + PR + 可选复测）
