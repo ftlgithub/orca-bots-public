@@ -21,17 +21,20 @@
 
 ### 架构一屏
 
+```mermaid
+flowchart LR
+    H["人 / Slack @"] -->|需求| S["spec-butler<br/>spec / tickets"]
+    S -->|"票 ready-for-agent"| D["dev-butler<br/>实现 + 开 MR/PR"]
+    D -->|"票 in-review"| R["review-butler<br/>评审"]
+    R -->|"changes-requested"| D
+    R -->|"review-approved"| Q["qa-butler<br/>验收"]
+    Q -->|"changes-requested"| D
+    Q -->|"ready-to-merge"| M["merge-butler<br/>门禁 + 合并"]
+    M -->|"changes-requested"| D
+    M -->|"merge → done"| Done(["done"])
 ```
-人 / Slack @ ──► spec-butler ──(票 ready-for-agent)──► dev-butler ──(开 MR/PR, 票 in-review)──► review-butler
-                                                                                              │
-                               ┌──────────── changes-requested ◄──────────────────────────────┤
-                               ▼                                                              ▼ (review-approved)
-                         (退回 dev)                                                     qa-butler
-                                                                                              │
-                               ┌──────────── changes-requested ◄──────────────────────────────┤
-                               ▼                                                              ▼ (ready-to-merge)
-                         (退回 dev)                                                    merge-butler ──► merge + done
-```
+
+> 旁路 Bot（不进票状态机）：`architect-butler`（架构 / ADR）、`design-butler`（UI/UX）、`chief-butler`（跨项目统筹 + 停滞值守）。
 
 - 交接契约是**项目里的票文件**（`.scratch/<slug>/issues/*.md`，随项目仓库提交）；推进靠票的 `**Status:**` 字段。
 - 触发 = 定时扫描票状态（每个项目 5 条扫描 automation）+ `ticket-watch` 事件加速；扫描仍由各项目 automation 兜底。
