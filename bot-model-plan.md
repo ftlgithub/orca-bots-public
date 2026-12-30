@@ -270,20 +270,21 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 | 2026-12-22 | merge-butler 会话模型 `opencode-go/subq-savant-1.4-free` → `opencode-go/hy4-flash`（owner 确认；与待合并扫描一致） |
 | 2026-12-22 | review-butler 会话模型 `open-design/deepseek-v4.1-flash-1214` → `opencode-go/hy4-flash`（owner 确认；与 `REVIEW_BOT_MODEL` 统一，评审不再依赖 1214 checkpoint） |
 | 2026-12-25 | 以 `scripts/model-config.env` 为单一源重写 §10：移除 live 项目快照与 `-eco` / `-1214` 过时口径；明确每项目 5 条扫描 + 全局 4 条 automation、chief 留空不限制、design 纳入 `DESIGN_BOT_MODEL`、free 模型禁用 |
+| 2026-12-30 | 对齐模型配置语义（仅语义，不改公开示例模型 id）：`MODEL_SPEC_FLASH="${MODEL_DEEPSEEK_FLASH}"` 派生；`QA_BOT_MODEL` 改指向支持图像输入的 `${MODEL_HY4_FLASH}`（QA 需看图），`QA_SCAN_MODEL` / `NIGHTLY_SCAN_MODEL` 跟随；保留公开独有变量 `CHIEF_PLAN_MODEL` / `WATCHER_GUARD_MODEL` / `SHADOW_MODEL` / `DESIGN_BOT_MODEL` / `MODEL_DESIGN` |
 
-## 10. 当前模型矩阵与全部落点（2026-12-25 核对，单一源：`scripts/model-config.env`）
+## 10. 当前模型矩阵与全部落点（2026-12-30 核对，单一源：`scripts/model-config.env`）
 
 > 本节是唯一“现行”口径。§0–§8 是历史选型过程，模型值不再回填。**每次调整模型后，必须更新本节与 §9 变更记录。**
-> 模型 id 速查：`open-design/deepseek-v4.1-flash`（默认）/ `open-design/deepseek-v4-pro`（architect，effort high）/ `opencode-go/hy4-flash`（review / merge）；free 模型已禁用。
+> 模型 id 速查：`open-design/deepseek-v4.1-flash`（默认）/ `open-design/deepseek-v4-pro`（architect，effort high）/ `opencode-go/hy4-flash`（QA / review / merge；QA 需看图，使用支持图像输入的模型变量）；free 模型已禁用。
 
 ### 10.1 Bot 会话模型（8 个）
 
 | Bot | Agent（本机默认） | 会话模型（来自单一源） | effort | 用途 |
 |---|---|---|---|---|
-| spec-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`SPEC_BOT_MODEL`） | 默认 | spec 撰写、拆票、退回票分诊的人工裁决 |
+| spec-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`SPEC_BOT_MODEL`→`MODEL_SPEC_FLASH`，派生自 `MODEL_DEEPSEEK_FLASH`） | 默认 | spec 撰写、拆票、退回票分诊的人工裁决 |
 | dev-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`DEV_BOT_MODEL`） | default | 协调、Frontier 派工、monitor 收口 |
 | review-butler | opencode2 | `opencode-go/hy4-flash`（`REVIEW_BOT_MODEL`） | 默认 | 独立评审 |
-| qa-butler | opencode（V1） | `open-design/deepseek-v4.1-flash`（`QA_BOT_MODEL`） | 默认 | 验收、截图取证（需视觉） |
+| qa-butler | opencode（V1） | `opencode-go/hy4-flash`（`QA_BOT_MODEL`→`MODEL_HY4_FLASH`，需支持图像输入） | 默认 | 验收、截图取证（QA 需看图） |
 | merge-butler | opencode（V1） | `opencode-go/hy4-flash`（`MERGE_BOT_MODEL`） | 默认 | 合入门禁 |
 | architect-butler | opencode2 | `open-design/deepseek-v4-pro`（`ARCHITECT_BOT_MODEL`） | high（`ARCHITECT_BOT_EFFORT`） | ADR、架构评审 |
 | design-butler | opencode2 | `open-design/deepseek-v4.1-flash`（`DESIGN_BOT_MODEL`，默认 `MODEL_DESIGN`→`MODEL_DEEPSEEK_FLASH`） | 默认 | 按需设计 |
@@ -301,10 +302,10 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 |---|---|---|---|---|
 | Frontier 扫描 · `<slug>` | `FRONTIER_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | 抢 dev.lock、扫 ready 票、派 worker |
 | 待评审扫描 · `<slug>` | `REVIEW_SCAN_MODEL` | `opencode-go/hy4-flash` | new | review 扫描、决定是否评审 |
-| 待验收扫描 · `<slug>` | `QA_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | QA 扫描、决定是否验收 |
+| 待验收扫描 · `<slug>` | `QA_SCAN_MODEL` | `opencode-go/hy4-flash` | new | QA 扫描、决定是否验收（派生自 `QA_BOT_MODEL`） |
 | 待合并扫描 · `<slug>` | `MERGE_SCAN_MODEL` | `opencode-go/hy4-flash` | new | merge 扫描、门禁与合入 |
 | 退回票分诊 · `<slug>` | `SPEC_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | needs-spec-rework 分诊（判断/改票） |
-| 夜间回归 · `<slug>`（可选） | `NIGHTLY_SCAN_MODEL` | `open-design/deepseek-v4.1-flash` | new | 约定回归集，只报新增失败 |
+| 夜间回归 · `<slug>`（可选） | `NIGHTLY_SCAN_MODEL` | `opencode-go/hy4-flash` | new | 约定回归集，只报新增失败（派生自 `QA_BOT_MODEL`） |
 
 **全局 4 条 automation**（`init-global.sh` 创建）：
 
@@ -336,6 +337,8 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 - **free 模型已禁用**：任何 Bot / automation 都不接 free 模型；free 额度耗尽会表现为 `dispatch_failed`，且 Orca 没有 fallback 链，回退必须显式改成付费模型。
 - **design-butler 已纳入单一源**：`DESIGN_BOT_MODEL` 默认 `MODEL_DESIGN`（= `MODEL_DEEPSEEK_FLASH`）；若某台机器 live 仍是旧模型，启用前用 `orca bot set` 改齐。
 - **历史 `-1214` / `-eco` 试点已结束**：当前 `CHIEF_BOT_MODEL` 留空、`WATCHER_GUARD_MODEL` / `SHADOW_MODEL` 均为 flash，不再使用 `-1214` 或 `-eco`。
+- **QA 需看图**：`QA_BOT_MODEL` 必须指向支持图像输入的模型变量（公开示例为 `MODEL_HY4_FLASH`），`QA_SCAN_MODEL` / `NIGHTLY_SCAN_MODEL` 跟随 `QA_BOT_MODEL`；换模型前先确认支持 text+image。
+- **公开仓独有变量保留**：`CHIEF_PLAN_MODEL` / `WATCHER_GUARD_MODEL` / `SHADOW_MODEL` / `DESIGN_BOT_MODEL` / `MODEL_DESIGN` 均在单一源中，`init-global.sh` / `design-butler` / `runtime-health.sh --check` 依赖它们。
 - **bot 模型不可自动核**：`orca bot list --json` 不回显 model/effort，`runtime-health --check` 的 `ok/drift` 只覆盖 automation；bot 行固定 `UNVERIFIABLE`，需从 Orca profile / UI 核对。
 
 ### 10.5 维护规则（每次调整模型必做）
