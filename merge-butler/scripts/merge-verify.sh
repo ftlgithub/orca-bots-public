@@ -8,6 +8,11 @@
 #
 # MR 模式会先 fetch 源分支并核对 head SHA；SHA 对不上说明 MR 已移动，直接退出 2。
 # --sha 模式用于合并后复验或没有 MR 的场景（要求该 commit 已在本地）。
+#
+# 兄弟仓 env 透传：跑 test_cmd 前按主检出位置探测可选兄弟仓目录并注入
+# PIPELINE_PLUGIN_DIR / PROJECTS_VIEWER_DIR / NANOBOT_DIR；调用方已设的同名 env
+# 不覆盖，探测不到则跳过。可用 MERGE_VERIFY_SIBLING_ENVS="NAME=路径 NAME2=路径"
+# 显式覆盖映射（相对路径按主检出解析）。
 
 set -uo pipefail
 
@@ -173,6 +178,50 @@ elif [ -f scripts/test.sh ]; then
 else
   echo "VERIFY FAIL no-test-command: 注册表无 test_cmd，且无 package.json scripts.test / Makefile test: / scripts/test.sh"
   exit 1
+fi
+
+# 把兄弟仓检出位置透传给 test_cmd：临时 worktree 的 $PWD 不是主检出，兄弟仓
+# 按它推一律缺失。主检出用 git-common-dir 反推（--show-toplevel 是临时 worktree
+# 自己）；common-dir 不可用时回退到仓库 toplevel。调用方已设的同名 env 不动；
+# 探测不到的跳过该 env，不改判定与退出码。
+main_root=""
+common_dir="$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common_dir=""
+case "$common_dir" in
+  */.git) main_root="${common_dir%/.git}" ;;
+esac
+if [ -z "$main_root" ]; then
+  main_root="$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null)" || main_root=""
+fi
+
+injected_env=""
+inject_sibling_dir() { # <env 名> <候选目录>
+  local name="$1" cand="$2" real
+  case "$name" in ''|*[!A-Za-z0-9_]*) return 0 ;; esac
+  [ -z "${!name:-}" ] || return 0
+  case "$cand" in
+    /*) ;;
+    *) [ -n "$main_root" ] && cand="$main_root/$cand" || return 0 ;;
+  esac
+  [ -d "$cand" ] || return 0
+  real="$(cd "$cand" 2>/dev/null && pwd -P)" || return 0
+  export "$name=$real"
+  injected_env="$injected_env $name=$real"
+}
+
+if [ -n "${MERGE_VERIFY_SIBLING_ENVS:-}" ]; then
+  set -f
+  for pair in $MERGE_VERIFY_SIBLING_ENVS; do
+    case "$pair" in *=*) ;; *) continue ;; esac
+    inject_sibling_dir "${pair%%=*}" "${pair#*=}"
+  done
+  set +f
+elif [ -n "$main_root" ]; then
+  inject_sibling_dir PIPELINE_PLUGIN_DIR "$main_root/../acme-plugin"
+  inject_sibling_dir PROJECTS_VIEWER_DIR "$main_root/../../gitlab/acme-api"
+  inject_sibling_dir NANOBOT_DIR "$main_root/../../ai-model/acme-lib"
+fi
+if [ -n "$injected_env" ]; then
+  echo "VERIFY ENV$injected_env"
 fi
 
 perl -e 'alarm shift; exec @ARGV' 900 bash -c "$CMD" >"$tmpd/test.log" 2>&1
