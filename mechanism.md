@@ -16,22 +16,43 @@
 
 **票的 `**Status:**` 是唯一契约，5 条定时扫描是驱动，认领锁防重复，事件监听器只是加速器。** Bot 之间不传话，只改票；唯一的跨 agent 消息是 worker 完成时用 `--chat new` 把结果报给 dev（新 chat 直接进 MONITOR）。**
 
-```
-                     ┌──────────────── .scratch 票（git 里的文件）────────────────┐
-                     │  **Status:**  ready-for-agent → in-progress → in-review → │
-                     │               review-approved → ready-to-merge → done     │
-                     └───────────▲───────────────▲──────────────▲───────────────┘
-                                 │               │              │
-        ┌────────────┬───────────┴──┬────────────┴───┬──────────┴────┬────────────┐
-        │ dev        │ review       │ qa             │ merge          │ spec       │
-        │ ready-*    │ in-review    │ review-approved│ ready-to-merge │ needs-spec │
-        └────────────┴──────────────┴────────────────┴────────────────┴────────────┘
-             ▲              ▲               ▲              ▲               ▲
-        automation     automation      automation     automation      automation
-        (每 3 分钟)     (每 3 分钟)      (每 3 分钟)     (每 3 分钟)      (每 5 分钟)
-             └──────────────┴───────┬───────┴──────────────┴───────────────┘
-                                    │
-                          ticket-watch.sh（可选加速器，2 秒）
+```mermaid
+flowchart TB
+    subgraph TRIGGER["触发"]
+        direction LR
+        cron["automation<br/>dev / review / qa / merge 每 3 分钟<br/>spec 每 5 分钟"]
+        watch["ticket-watch.sh<br/>可选加速器 · 2 秒"]
+    end
+
+    subgraph BOTS["5 个常驻 Bot · precheck 有票 + 抢锁后启动"]
+        direction LR
+        dev["dev"]
+        review["review"]
+        qa["qa"]
+        merge["merge"]
+        spec["spec"]
+    end
+
+    subgraph TICKET[".scratch 票（git 里的文件）"]
+        direction LR
+        ready["ready-for-agent"] --> inprogress["in-progress"] --> inreview["in-review"] --> approved["review-approved"] --> tomerge["ready-to-merge"] --> done(["done"])
+        inreview -->|changes-requested| changes["changes-requested"]
+        approved -->|changes-requested| changes
+        tomerge -->|changes-requested| changes
+        changes -->|dev 返工| inprogress
+        needspec["needs-spec-rework"] -->|spec 分诊| ready
+    end
+
+    cron --> dev & review & qa & merge
+    cron --> spec
+    watch -.-> BOTS
+
+    dev -.->|扫描| ready
+    dev -.->|扫描| changes
+    review -.->|扫描| inreview
+    qa -.->|扫描| approved
+    merge -.->|扫描| tomerge
+    spec -.->|扫描| needspec
 ```
 
 ---
