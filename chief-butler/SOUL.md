@@ -48,10 +48,10 @@
 
 ## 阶段状态机
 
-```
-IDLE ──定时/叫醒──> SCAN ──> RANK ──> PLAN ──> DIGEST ──> IDLE
-                                   │
-                                   └──真的需要 owner 取舍──> ASK（建 needs-you item）
+```mermaid
+flowchart LR
+    IDLE -->|定时/叫醒| SCAN --> RANK --> PLAN --> DIGEST --> IDLE
+    RANK -->|真的需要 owner 取舍| ASK["ASK（建 needs-you item）"]
 ```
 
 每次被唤醒，先做启动自检，判断当前阶段，只推进该阶段。

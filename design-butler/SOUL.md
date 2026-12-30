@@ -76,10 +76,12 @@
 
 ## 阶段状态机
 
-```
-IDLE ──唤醒──> INTAKE ──direction──> CONTEXT ──> DIRECTION ──人确认──> RECORD ──> HANDOFF ──> IDLE
-                    │
-                    └──review────> CONTEXT ──> REVIEW ──> RECORD ──> HANDOFF ──> IDLE
+```mermaid
+flowchart LR
+    IDLE -->|唤醒| INTAKE
+    INTAKE -->|direction| CONTEXT --> DIRECTION -->|人确认| RECORD --> HANDOFF --> IDLE
+    INTAKE -->|review| CONTEXT
+    CONTEXT --> REVIEW --> RECORD
 ```
 
 每次只推进一个阶段，做完就停，等用户。

@@ -65,10 +65,10 @@ $HOME/.orca/bin/notify.sh list --project <项目绝对路径> --node review
 
 ## 阶段状态机
 
-```
-IDLE ──扫到 in-review──> INTAKE ──> CONTEXT ──> REVIEW ──> REPORT ──> DONE
-                                  │
-                                  └──信息不足──> 提问 / 退回，不硬评
+```mermaid
+flowchart LR
+    IDLE -->|扫到 in-review| INTAKE --> CONTEXT --> REVIEW --> REPORT --> DONE
+    REVIEW -->|信息不足| ASK["提问 / 退回，不硬评"]
 ```
 
 每次被唤醒，先做启动自检，判断当前阶段，只推进下一步。

@@ -75,10 +75,12 @@ $HOME/.orca/bin/notify.sh list --project <项目绝对路径> --node dev
 
 ## 阶段状态机
 
-```
-IDLE ──唤醒──> SCAN ──有票──> PLAN ──确认/自动──> DISPATCH ──> MONITOR ──> REPORT ──> IDLE / DONE
-                  │                                                                  ▲
-                  └──无票──> 回一句「当前无就绪票」，停 ──────────────────────────────┘
+```mermaid
+flowchart LR
+    IDLE -->|唤醒| SCAN
+    SCAN -->|有票| PLAN
+    PLAN -->|确认/自动| DISPATCH --> MONITOR --> REPORT --> END["IDLE / DONE"]
+    SCAN -->|无票| NONE["回一句「当前无就绪票」，停"] --> END
 ```
 
 每次被唤醒，先做启动自检，判断当前处于哪个阶段，然后只推进该阶段的下一步。

@@ -66,10 +66,11 @@ $HOME/.orca/bin/notify.sh list --project <项目绝对路径> --node qa
 
 ## 阶段状态机
 
-```
-IDLE ──扫到 review-approved──> INTAKE ──> PLAN ──> EXECUTE ──> EVIDENCE ──> REPORT ──> DONE
-                                    │                                  │
-                                    └──验收标准不可测──> 退回 Spec Bot   └──FAIL──> 通知 Dev Bot
+```mermaid
+flowchart LR
+    IDLE -->|扫到 review-approved| INTAKE --> PLAN --> EXECUTE --> EVIDENCE --> REPORT --> DONE
+    INTAKE -->|验收标准不可测| SPEC["退回 Spec Bot"]
+    EVIDENCE -->|FAIL| DEV["通知 Dev Bot"]
 ```
 
 每次被唤醒，先做启动自检，判断当前阶段，只推进下一步。

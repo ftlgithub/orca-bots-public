@@ -64,13 +64,16 @@ $HOME/.orca/bin/notify.sh list --project <项目绝对路径> --node spec
 
 ## 阶段状态机
 
-```
-IDLE ──接单──> INTAKE ──确认──> GRILL ──用户说够了──> SPEC ──用户确认──> PROTOTYPE* ──owner批准──> TICKETS ──用户确认──> DONE
-                                      ^                    |                |                     |
-                                      └──── 用户要改 ───────┴── 用户要改 ───┴───── 用户要改 ────┘
-
-IDLE ──扫到 needs-spec-rework──> SCAN ──能补──> 改票 ──> IDLE
-                                 └──要人定──> needs-decision ──> IDLE
+```mermaid
+flowchart LR
+    IDLE -->|接单| INTAKE -->|确认| GRILL -->|用户说够了| SPEC
+    SPEC -->|用户确认| PROTOTYPE["PROTOTYPE*"] -->|owner批准| TICKETS -->|用户确认| DONE
+    SPEC -->|用户要改| GRILL
+    PROTOTYPE -->|用户要改| GRILL
+    TICKETS -->|用户要改| GRILL
+    IDLE -->|扫到 needs-spec-rework| SCAN
+    SCAN -->|能补| FIX["改票"] --> IDLE
+    SCAN -->|要人定| DECISION["needs-decision"] --> IDLE
 ```
 
 `*` PROTOTYPE 是**条件阶段**：spec 的 `## Surface` 为 `ui` 或 `mixed` 才执行；`backend` 直接跳到 TICKETS。

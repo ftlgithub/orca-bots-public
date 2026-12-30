@@ -87,10 +87,11 @@
 
 ## 阶段状态机
 
-```
-IDLE ──唤醒──> INTAKE ──命中──> SURVEY ──> DESIGN ──人确认──> RECORD ──> HANDOFF ──> IDLE
-                  │
-                  └──不命中──> 回一句理由，停
+```mermaid
+flowchart LR
+    IDLE -->|唤醒| INTAKE
+    INTAKE -->|命中| SURVEY --> DESIGN -->|人确认| RECORD --> HANDOFF --> IDLE
+    INTAKE -->|不命中| STOP["回一句理由，停"]
 ```
 
 每次只推进一个阶段，做完就停，等用户。
