@@ -7,8 +7,10 @@
 #      （不出现 pipeline show / pipeline.yaml / source_hash），precheck 统一走共用入口
 #   3. 结构断言 ②：ticket.sh 与读取器共用同一条「有配置 / 无配置」seam
 #   4. 结构断言 ③：运行时脚本行数上限（RUNTIME_LINE_LIMIT），超限提示按 M1–M6 拆分
-#   5. 四份 ticket.sh sha256 一致；漂移 / 缺失即失败（缺失可用
-#      ACCEPTANCE_SKIP_MISSING_COPIES=1 跳过，仅本机开发用）
+#   5. 四份 ticket.sh + 四份 predicates.sh sha256 一致；兄弟仓未检出（环境未同步）与
+#      副本缺失/不一致（漂移）分开报，各自给可执行的下一条命令；公开仓默认把未检出
+#      的可选兄弟仓降级为 note + 跳过，已检出但副本缺失/漂移按失败报并给 cp 命令
+#      （ACCEPTANCE_SKIP_MISSING_COPIES=1 仅用于本机开发降级未检出提示，不吞漂移）
 #   6. spec / runbook / docs 里的 pipeline 命令逐条执行；--effective --json 必须非 0
 #   7. acme-plugin 全量入口（首次失败按票面风险做一次串行复跑，仍失败即失败） scripts/test.sh
 #
@@ -22,7 +24,7 @@
 #   NANOBOT_DIR                  acme-lib 检出，默认 <repo>/../../ai-model/acme-lib
 #   PIPELINE_BIN                 pipeline CLI，显式指定；默认在隔离临时 HOME 下走插件 bin/pipeline
 #                                （item 92：不读取/执行生产 ~/.orca/bin/pipeline）
-#   ACCEPTANCE_SKIP_MISSING_COPIES=1   三份副本缺失时跳过（默认严格：缺失 = 失败）
+#   ACCEPTANCE_SKIP_MISSING_COPIES=1   兄弟仓未检出时降级为备注（本机开发用；已检出副本的缺失/漂移始终按失败报）
 #   ACCEPTANCE_PLUGIN_SUITE_DONE=1     test-all 已跑过 acme-plugin 全量时不再重跑
 #
 # 退出码：0 全过；1 有失败。失败项就是发布阻断项，不把失败留给 canary。
@@ -33,8 +35,9 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/scripts/tests/test_isolation_lib.sh"
 PROD_HOME="$HOME"
 
-# 默认按仓库的兄弟目录找两个检出；Orca 的 linked worktree 不在兄弟位置，
-# 这时退回主检出的兄弟目录（git-common-dir 指向主仓 .git）。
+# 兄弟仓解析：显式环境变量优先（不覆盖）> 主检出兄弟目录 > $ROOT 相对路径。
+# Orca 的 linked / detached worktree 不在兄弟位置，主检出由 git-common-dir 反推；
+# 路径存在时统一用 pwd -P 规范化。
 main_checkout_root() {
   local common
   common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
@@ -43,16 +46,30 @@ main_checkout_root() {
     *) return 1 ;;
   esac
 }
+
+sibling_dir() { # <ENV_NAME> <相对主检出的兄弟路径>
+  local env_name="$1" rel="$2" explicit="" path=""
+  explicit="${!env_name:-}"
+  if [ -n "$explicit" ]; then
+    if [ -d "$explicit" ]; then ( cd "$explicit" && pwd -P ); else printf '%s' "$explicit"; fi
+    return 0
+  fi
+  if [ -n "$MAIN_ROOT" ] && [ -d "$MAIN_ROOT/$rel" ]; then
+    path="$MAIN_ROOT/$rel"
+  elif [ -d "$ROOT/$rel" ]; then
+    path="$ROOT/$rel"
+  elif [ -n "$MAIN_ROOT" ]; then
+    path="$MAIN_ROOT/$rel"
+  else
+    path="$ROOT/$rel"
+  fi
+  if [ -d "$path" ]; then ( cd "$path" && pwd -P ); else printf '%s' "$path"; fi
+}
+
 MAIN_ROOT="$(main_checkout_root || true)"
-PLUGIN_DIR="${PIPELINE_PLUGIN_DIR:-$ROOT/../acme-plugin}"
-VIEWER_DIR="${PROJECTS_VIEWER_DIR:-$ROOT/../../gitlab/acme-api}"
-NANOBOT_DIR="${NANOBOT_DIR:-$ROOT/../../ai-model/acme-lib}"
-if [ -n "$MAIN_ROOT" ] && [ ! -d "$PLUGIN_DIR" ] && [ -d "$MAIN_ROOT/../acme-plugin" ]; then
-  PLUGIN_DIR="$MAIN_ROOT/../acme-plugin"
-fi
-if [ -n "$MAIN_ROOT" ] && [ ! -d "$VIEWER_DIR" ] && [ -d "$MAIN_ROOT/../../gitlab/acme-api" ]; then
-  VIEWER_DIR="$MAIN_ROOT/../../gitlab/acme-api"
-fi
+PLUGIN_DIR="$(sibling_dir PIPELINE_PLUGIN_DIR ../acme-plugin)"
+VIEWER_DIR="$(sibling_dir PROJECTS_VIEWER_DIR ../../gitlab/acme-api)"
+NANOBOT_DIR="$(sibling_dir NANOBOT_DIR ../../ai-model/acme-lib)"
 
 # 900 而不是票面建议的 400：当前基线里 effective.sh 418 行、scan-claim.sh 825 行，
 # 400 会在验收当天就红，而「拆 scan-claim」是重构票不是验收票。900 = 现有最大文件
@@ -275,78 +292,88 @@ note 'adapter 内的表可以增长，但超过上限先拆模块；阈值 900 �
 
 # ---------------------------------------------------------------------------
 section '5. 四份 ticket.sh + 四份 predicates.sh sha256（共享 predicate 单一源）'
-LOCAL_TICKET="$ROOT/scripts/ticket.sh"
-PLUGIN_TICKET="$PLUGIN_DIR/scripts/ticket.sh"
-VIEWER_TICKET="$VIEWER_DIR/scripts/ticket.sh"
-NANOBOT_TICKET="$NANOBOT_DIR/scripts/ticket.sh"
-LOCAL_PRED="$ROOT/scripts/predicates.sh"
-PLUGIN_PRED="$PLUGIN_DIR/scripts/predicates.sh"
-VIEWER_PRED="$VIEWER_DIR/scripts/predicates.sh"
-NANOBOT_PRED="$NANOBOT_DIR/scripts/predicates.sh"
+# 四份 = orca-bots 源 + 三个公开可选兄弟仓（acme-plugin / acme-api / acme-lib）。
+# 两类状态必须一眼分开，各自带可执行的下一条命令：
+#   兄弟仓未检出（环境未同步）= 目录不存在 → note + 跳过（公开仓可选语义，不判失败），
+#     给 <ENV>=<本机检出> 或 git clone 命令；ACCEPTANCE_SKIP_MISSING_COPIES=1 同口径备注。
+#   副本漂移 = 仓库已检出，但 scripts/ticket.sh 或 scripts/predicates.sh 副本缺失、
+#     或 sha 与源不一致 → 失败，逐份入表并按源给 cp 命令；一份缺失不跳过其余副本比较。
+SIBLINGS="acme-plugin|$PLUGIN_DIR|PIPELINE_PLUGIN_DIR
+acme-api|$VIEWER_DIR|PROJECTS_VIEWER_DIR
+acme-lib|$NANOBOT_DIR|NANOBOT_DIR"
 
-missing=""
-for pair in "$LOCAL_TICKET:orca-bots" "$PLUGIN_TICKET:acme-plugin" "$VIEWER_TICKET:acme-api" "$NANOBOT_TICKET:acme-lib" \
-            "$LOCAL_PRED:orca-bots/predicates.sh" "$PLUGIN_PRED:acme-plugin/predicates.sh" \
-            "$VIEWER_PRED:acme-api/predicates.sh" "$NANOBOT_PRED:acme-lib/predicates.sh"; do
-  path="${pair%:*}"
-  name="${pair##*:}"
-  [ -f "$path" ] || missing="$missing $name($path)"
-done
+missing_repos=""
+while IFS='|' read -r name dir env_name; do
+  [ -n "$name" ] || continue
+  [ -d "$dir" ] && continue
+  missing_repos="$missing_repos
+  - ${name}：兄弟仓未检出（环境未同步）${dir}；下一条命令：${env_name}=<本机检出> bash scripts/tests/test-acceptance.sh（或 git clone <远端> ${dir}）"
+done <<EOF
+$SIBLINGS
+EOF
 
-if [ -n "$missing" ]; then
+if [ -n "$missing_repos" ]; then
   if [ "${ACCEPTANCE_SKIP_MISSING_COPIES:-0}" = "1" ]; then
-    note "副本缺失，ACCEPTANCE_SKIP_MISSING_COPIES=1：${missing# }"
-    ok '四份 ticket.sh + predicates.sh 缺失检查（已按环境变量跳过）'
-  elif [ ! -d "$PLUGIN_DIR" ] || [ ! -d "$VIEWER_DIR" ] || [ ! -d "$NANOBOT_DIR" ]; then
-    note "跳过 §5 外部副本一致性：以下可选检出不存在：${missing# }"
-    ok '四份 ticket.sh + predicates.sh 缺失检查（可选检出未检出，已跳过）'
+    note "兄弟仓未检出，ACCEPTANCE_SKIP_MISSING_COPIES=1 降级为备注：${missing_repos# }"
   else
-    bad '四份 ticket.sh + predicates.sh 都存在' "缺失：${missing# }；runbook 要求四仓同步（ticket.sh 与 predicates.sh 成对），缺一 = 失败（本机开发可设 ACCEPTANCE_SKIP_MISSING_COPIES=1）"
+    note "兄弟仓未检出（环境未同步，公开仓按可选跳过）：${missing_repos# }"
   fi
+  ok '三个兄弟仓检出（可选检出未检出，已跳过）'
 fi
 
-if [ -f "$LOCAL_TICKET" ] && [ -f "$PLUGIN_TICKET" ] && [ -f "$VIEWER_TICKET" ] && [ -f "$NANOBOT_TICKET" ]; then
-  sha_local="$(sha256_file "$LOCAL_TICKET")"
-  sha_plugin="$(sha256_file "$PLUGIN_TICKET")"
-  sha_viewer="$(sha256_file "$VIEWER_TICKET")"
-  sha_acmelib="$(sha256_file "$NANOBOT_TICKET")"
-  table="orca-bots        $sha_local  $LOCAL_TICKET
-acme-plugin  $sha_plugin  $PLUGIN_TICKET
-acme-api  $sha_viewer  $VIEWER_TICKET
-acme-lib          $sha_acmelib  $NANOBOT_TICKET"
-  if [ "$sha_local" = "$sha_plugin" ] && [ "$sha_local" = "$sha_viewer" ] && [ "$sha_local" = "$sha_acmelib" ]; then
-    ok '四份 ticket.sh sha256 一致'
-    note "sha256 ${sha_local}"
-  else
-    bad '四份 ticket.sh sha256 一致' "副本漂移：
+compare_four_copies() { # <文件名> <断言名>
+  local file="$1" label="$2" local_path name dir env_name rel local_sha sha table drift compared
+  local_path="$ROOT/scripts/$file"
+  if [ ! -f "$local_path" ]; then
+    bad "$label" "orca-bots 源缺失：$local_path"
+    return
+  fi
+  local_sha="$(sha256_file "$local_path")"
+  table="orca-bots        $local_sha  $local_path"
+  drift=""
+  compared=1
+  while IFS='|' read -r name dir env_name; do
+    [ -n "$name" ] || continue
+    if [ ! -d "$dir" ]; then
+      compared=0
+      continue
+    fi
+    rel="$dir/scripts/$file"
+    if [ ! -f "$rel" ]; then
+      compared=0
+      table="$table
+${name}  （副本缺失）  $rel"
+      drift="$drift
+  cp \"$local_path\" \"$rel\"    # ${name}：副本缺失"
+      continue
+    fi
+    sha="$(sha256_file "$rel")"
+    table="$table
+${name}  $sha  $rel"
+    if [ "$sha" != "$local_sha" ]; then
+      drift="$drift
+  cp \"$local_path\" \"$rel\"    # ${name}：sha 不一致"
+    fi
+  done <<EOF
+$SIBLINGS
+EOF
+  if [ -n "$drift" ]; then
+    bad "$label" "副本漂移（真不一致，以 orca-bots 源为准）：
 $table
-      分发副本是部署动作（cp 覆盖 + 各自仓库提交），不在本测试里改。"$'\n'
-  fi
-fi
 
-if [ -f "$LOCAL_PRED" ] && [ -f "$PLUGIN_PRED" ] && [ -f "$VIEWER_PRED" ] && [ -f "$NANOBOT_PRED" ]; then
-  psha_local="$(sha256_file "$LOCAL_PRED")"
-  psha_plugin="$(sha256_file "$PLUGIN_PRED")"
-  psha_viewer="$(sha256_file "$VIEWER_PRED")"
-  psha_acmelib="$(sha256_file "$NANOBOT_PRED")"
-  ptable="orca-bots        $psha_local  $LOCAL_PRED
-acme-plugin  $psha_plugin  $PLUGIN_PRED
-acme-api  $psha_viewer  $VIEWER_PRED
-acme-lib          $psha_acmelib  $NANOBOT_PRED"
-  if [ "$psha_local" = "$psha_plugin" ] && [ "$psha_local" = "$psha_viewer" ] && [ "$psha_local" = "$psha_acmelib" ]; then
-    ok '四份 predicates.sh sha256 一致（共享 predicate 单一源）'
-    note "predicates.sh sha256 ${psha_local}"
+  下一条命令（按源同步副本，逐条执行并在各仓提交）：
+${drift# }"
+  elif [ "$compared" = "1" ]; then
+    ok "$label"
+    note "$file 四份 sha256 一致：${local_sha}"
   else
-    bad '四份 predicates.sh sha256 一致（共享 predicate 单一源）' "副本漂移：
-$ptable"
+    note "${file}：已检出副本与源一致；有兄弟仓未检出，见上方『兄弟仓未检出』"
   fi
-elif [ ! -d "$PLUGIN_DIR" ] || [ ! -d "$VIEWER_DIR" ] || [ ! -d "$NANOBOT_DIR" ]; then
-  note '跳过 §5 predicates.sh 一致性：可选检出未检出'
-  ok '四份 predicates.sh 都存在（可选检出未检出，已跳过）'
-else
-  bad '四份 predicates.sh 都存在' '缺 predicates.sh 副本（ticket.sh 需要同目录 predicates.sh）'
-fi
+}
+compare_four_copies ticket.sh '四份 ticket.sh sha256 一致'
+compare_four_copies predicates.sh '四份 predicates.sh sha256 一致（共享 predicate 单一源）'
 
+LOCAL_TICKET="$ROOT/scripts/ticket.sh"
 # 共享 predicate 单一源：ticket.sh 不再内嵌 allowed_from/port_target 表，scan-claim-json.py 不再内嵌 HARDCODED 表
 if grep -q 'predicate_allowed_from' "$LOCAL_TICKET" && grep -q 'predicate_port_target' "$LOCAL_TICKET" && ! grep -q 'dev:pass) printf' "$LOCAL_TICKET" && ! grep -q 'needs-spec-rework needs-decision' "$LOCAL_TICKET"; then
   ok 'ticket.sh 引用共享 predicates.sh（无内嵌状态表字面量）'
