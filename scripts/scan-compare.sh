@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scan-compare.sh <项目目录|slug> [--board-cli <path>] [--json]
+# scan-compare.sh <项目目录|slug> [--board-cli <path>] [--plugin-slug <slug>] [--registry <path>] [--json]
 #
 # 双源比对「哪些票、什么状态」：Bot 现在用的 grep（.scratch 工作树）vs S1 的 board CLI
 # （--json --no-fetch --local）。零差异才建议把扫描切到 board。
@@ -18,10 +18,12 @@ shift || true
 
 BOARD_CLI="${BOARD_CLI:-}"
 REGISTRY="${BOARD_REGISTRY:-$HOME/.orca/bot-projects.md}"
+PLUGIN_SLUG="${BOARD_PLUGIN_SLUG:-acme-plugin}"
 JSON_OUT=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --board-cli) BOARD_CLI="${2:-}"; shift ;;
+    --plugin-slug) PLUGIN_SLUG="${2:-}"; shift ;;
     --registry) REGISTRY="${2:-}"; shift ;;
     --json) JSON_OUT=1 ;;
     -h | --help) usage; exit 0 ;;
@@ -46,8 +48,23 @@ else
 fi
 [ -d "$REPO/.scratch" ] || { echo "项目没有 .scratch/：$REPO" >&2; exit 2; }
 
-[ -n "$BOARD_CLI" ] && [ -f "$BOARD_CLI" ] || {
-  echo "找不到 board CLI；用 --board-cli <path/to/board.ts> 指定" >&2
+if [ -z "$BOARD_CLI" ]; then
+  PLUGIN_REPO="$(registry_path "$PLUGIN_SLUG" "$REGISTRY")"
+  if [ -z "$PLUGIN_REPO" ]; then
+    echo "找不到 board CLI：注册表（${REGISTRY}）里没有插件 ${PLUGIN_SLUG}（或其路径为空）" >&2
+    echo "用 --board-cli <path/to/board.ts> 或 --plugin-slug <slug> 指定" >&2
+    exit 2
+  fi
+  BOARD_CLI="${PLUGIN_REPO}/cli/board.ts"
+  if [ ! -f "$BOARD_CLI" ]; then
+    echo "找不到 board CLI：插件 ${PLUGIN_SLUG} 缺少 ${BOARD_CLI}" >&2
+    echo "用 --board-cli <path/to/board.ts> 或 --plugin-slug <slug> 指定" >&2
+    exit 2
+  fi
+fi
+[ -f "$BOARD_CLI" ] || {
+  echo "找不到 board CLI：文件不存在 ${BOARD_CLI}" >&2
+  echo "用 --board-cli <path/to/board.ts> 或 --plugin-slug <slug> 指定" >&2
   exit 2
 }
 
