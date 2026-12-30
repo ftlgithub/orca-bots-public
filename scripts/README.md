@@ -75,7 +75,7 @@ scripts/
 | `scripts/register-project.sh` | 项目注册表 `~/.orca/bot-projects.md` 增删查校验；装 `ticket.sh`/`predicates.sh` | 人工、`init-project.sh` | 否 | 部署 / setup |
 | `scripts/check-bot-icons.sh` | 校验 `assets/bots/` Bot 图标命名/格式/方形/尺寸 | 人工 / 资产维护 | 否 | 工具 |
 | `scripts/install-skills.sh` | 把仓库 `shared/skills/` 的 `grilling`/`to-spec`/`to-tickets` 安装到 `~/.agents/skills/`（`--check`/`--dry-run`/`--force`） | 人工、`bootstrap.sh`、升级后 | 否 | 部署 / setup |
-| `scripts/scan-compare.sh` | 双源比对 grep(.scratch) vs board CLI 的票状态；切扫描前评估 | 人工 / shadow 评估 | 否 | 工具 / effective |
+| `scripts/scan-compare.sh` | 双源比对 grep(.scratch) vs board CLI 的票状态；切扫描前评估。`--board-cli`/`BOARD_CLI` 优先；否则按插件 slug（`--plugin-slug` / `BOARD_PLUGIN_SLUG`，默认 `acme-plugin`）查 `REGISTRY`（`--registry` / `BOARD_REGISTRY`，默认 `~/.orca/bot-projects.md`）定位 `<plugin-repo>/cli/board.ts` | 人工 / shadow 评估 | 否 | 工具 / effective |
 | `scripts/ticket.sh` | 票操作单写者：选票/claim/status（端口+round）/comment/release/close，local/GitHub | Bot 会话、`merge-once.sh`、项目内副本 | 否（分发到项目 `scripts/ticket.sh`） | 状态机；需同目录 `predicates.sh` |
 | `scripts/test-all.sh` | 兼容薄入口：`exec scripts/tests/test-all.sh`（不保留第二套实现） | 人工 / CI | 否 | tests（兼容入口，≤6 行） |
 
@@ -88,6 +88,7 @@ scripts/
 | `scripts/tests/test-acceptance.sh` | runtime-effective 全链路验收：结构断言/四份副本 sha256/文档命令/acme-plugin 全量 | `test-all.sh` / 人工 | 否 | 验收 |
 | `scripts/tests/test-scripts-index.sh` | 本 README 与 `scripts/`、`scripts/tests/` 索引防漂移：每个脚本在表里、表里路径都存在、无旧路径活引用 | `test-all.sh` / 人工 | 否 | 目录防漂移（item 96） |
 | `scripts/tests/test-scan-claim.sh` | `scan-claim.sh` 自检：effective 接线、禁用/manual、round/续期/身份/回收/并发/裸 release 护栏等 | `test-all.sh` / 人工 | 否 | 锁权威 |
+| `scripts/tests/test-scan-compare.sh` | `scan-compare.sh` 自检（临时项目仓 + 临时注册表 + 桩 `node`）：显式 CLI / `BOARD_CLI`、默认 slug 自动定位、`--plugin-slug` / `BOARD_PLUGIN_SLUG`、`--registry` / `BOARD_REGISTRY` 双生效、缺 CLI/缺 `board.ts` → exit 2、双源比对 rc 0/1、`--json`、脏工作树警告 | `test-all.sh` / 人工 | 否 | 工具 / effective |
 | `scripts/tests/test-ticket-watch.sh` | `ticket-watch.sh` 自检：路由/去重/抢锁/失败释放/env 清洗/pending-gate ALERT/常驻 | `test-all.sh` / 人工 | 否 | 触发 |
 | `scripts/tests/test-ticket.sh` | `ticket.sh` 自检：端口化 status + round 快照 + 旧形式回归 + predicate parity | `test-all.sh` / 人工 | 否 | 状态机 |
 | `scripts/tests/test-predicates.sh` | `predicates.sh` 自检：override `dev_wip` 解析 / 有效上限三元组（cap·source·pause）/ 全局上限默认不封顶 / 活跃 worker 分桶 / worker-list 降级与 in-progress 近似；既有函数语义回归 | `test-all.sh` / 人工 | 否 | 共享 predicate（dev 并发） |
