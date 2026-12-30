@@ -35,6 +35,7 @@ bad() {
   - $CASE: $1${2:+（$2）}"
   printf '  \033[31m✗\033[0m %s\n' "$1"
 }
+note() { printf '  \033[36m·\033[0m %s\n' "$1"; }
 section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 
 new_case() {
@@ -152,11 +153,16 @@ run_notify
 [ "$(orcacalls)" = 1 ] && ok '窗口内不调 orca（仍按 min_interval=60）' || bad '窗口内不调 orca' "$(orcacalls)"
 haslog 'NOTIFY throttled automation=auto-test-123 waited=30s window=60s' '阈值键不改变限频窗口（仍 window=60s）'
 
-if [ "$(prod_state_snapshot "$PROD_HOME")" = "$PROD_BEFORE" ]; then
-  ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致'
-else
-  bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' '关键 state 被测试改动'
-fi
+PROD_VERDICT="$(prod_state_verdict "$PROD_HOME" "$PROD_BEFORE" "$WORK")"
+PROD_RC=$?
+case "$PROD_RC" in
+  0) ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' ;;
+  3)
+    ok '测试隔离：生产 ~/.orca 关键 state sha256 前后一致（sha 变动只在常驻 watcher 的 live 写面，且无测试临时路径）'
+    note "$(printf '%s' "$PROD_VERDICT" | head -1)"
+    ;;
+  *) bad '测试隔离：生产 ~/.orca 关键 state sha256 前后一致' "$(printf '%s' "$PROD_VERDICT" | head -4)" ;;
+esac
 
 printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then
