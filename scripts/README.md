@@ -87,7 +87,8 @@ scripts/
 | `scripts/tests/test-all.sh` | 全量测试入口：串行跑 `scripts/tests/test-*.sh` 与 `acme-plugin/scripts/test.sh`，汇总断言 | 人工 / CI；根 `scripts/test-all.sh` 转发至此 | 否 | 测试入口 |
 | `scripts/tests/test_isolation_lib.sh` | 测试隔离辅助：生产 `~/.orca` 关键 state 快照 + 三层 verdict（0 一致 / 3 仅 watcher live 写面变动 / 1 真泄漏；被多个测试 source） | 测试脚本 source | 否 | 辅助库（非套件；名字不含 `test-` 前缀） |
 | `scripts/tests/test-isolation-verdict.sh` | `test_isolation_lib.sh` 三层 verdict 自检：live 写面清单、changed_paths 格式/排序、marker 命中、三态判定与只读性（临时 HOME 夹具） | `test-all.sh` / 人工 | 否 | 测试隔离 |
-| `scripts/tests/test-acceptance.sh` | runtime-effective 全链路验收：结构断言/四份副本 sha256/文档命令/acme-plugin 全量 | `test-all.sh` / 人工 | 否 | 验收 |
+| `scripts/tests/test-acceptance.sh` | runtime-effective 全链路验收：结构断言/四份副本 sha256（兄弟仓未检出按公开可选跳过）/文档命令/acme-plugin 全量 | `test-all.sh` / 人工 | 否 | 验收 |
+| `scripts/tests/test-acceptance-siblings.sh` | `test-acceptance.sh` §5 夹具自检：兄弟仓解析（主检出/linked/detached worktree）与未检出/副本缺失/漂移/一致四状态输出与退出码（临时仓库/兄弟仓/HOME） | `test-all.sh` / 人工 | 否 | 验收 |
 | `scripts/tests/test-scripts-index.sh` | 本 README 与 `scripts/`、`scripts/tests/` 索引防漂移：每个脚本在表里、表里路径都存在、无旧路径活引用 | `test-all.sh` / 人工 | 否 | 目录防漂移（item 96） |
 | `scripts/tests/test-scan-claim.sh` | `scan-claim.sh` 自检：effective 接线、禁用/manual、round/续期/身份/回收/并发/裸 release 护栏等 | `test-all.sh` / 人工 | 否 | 锁权威 |
 | `scripts/tests/test-ticket-watch.sh` | `ticket-watch.sh` 自检：路由/去重/抢锁/失败释放/env 清洗/pending-gate ALERT/常驻 | `test-all.sh` / 人工 | 否 | 触发 |
