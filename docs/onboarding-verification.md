@@ -168,7 +168,7 @@ P2.3 要求「干净 HOME 或另一台 Mac 按 README Quickstart 走一遍」。
 
 | 问题 | 修复 |
 |---|---|
-| README / `docs/sharing.md` 的 clone 示例曾写入作者公开账号 | 改为 `<仓库地址>` / `https://github.com/<your-org>/orca-bots-public.git` 占位；复扫敏感词 0 命中 |
+| README / `docs/sharing.md` 的 clone 示例曾写入作者公开账号 | 改为 `<仓库地址>` / `https://github.com/<your-org>/orca-dev-team.git` 占位；复扫敏感词 0 命中 |
 | README 的 demo 命令原从 `orca-bots-public` 根目录调用 `.scratch/...`，不成立 | 改为 `cd ~/orca-demo` 后在 demo 仓库根执行；并在 `close` 后显式 `git add -A && git commit && git push origin main`（local 后端的 `claim`/`close` 只改工作区，不自动提交） |
 | 新增 `create-demo-project.sh` / `test-demo-project.sh` 后 `test-scripts-index.sh` 失败 | 已登记进 `scripts/README.md` 并清理重复行；该套 79 通过，0 失败 |
 | 安装前预检出现 9 个 WARN | 不是失败：均为安装前预期；安装后复检 `WARN 0，FAIL 0` |
@@ -192,7 +192,7 @@ P2.3 要求「干净 HOME 或另一台 Mac 按 README Quickstart 走一遍」。
 按顺序执行，并把差异补充到本文件：
 
 1. 在目标机器上安装并登录 Orca Desktop，终端能执行 `orca status` 且显示 `runtimeState: ready`。
-2. `git clone <仓库地址> orca-bots-public && cd orca-bots-public`。
+2. `git clone <仓库地址> orca-dev-team && cd orca-dev-team`。
 3. 准备 `git`、`python3`、`jq`；按后端登录 `gh` 或 `glab`。
 4. 编辑 `scripts/model-config.env`，把 provider/model id 换成自己账号下真实可用的一组。
 5. 跑 `./scripts/preflight.sh`，确认没有 FAIL；首次安装前的 WARN 可继续。

@@ -129,8 +129,8 @@ Bot 收到没有 `project:` 的任务时，必须停下来问 owner，不能猜�
 ### 6.2 拉源 + 装运行时
 
 ```bash
-git clone https://github.com/your-org/orca-bots-public.git orca-bots-public
-cd orca-bots-public
+git clone https://github.com/your-org/orca-dev-team.git orca-dev-team
+cd orca-dev-team
 ./scripts/sync-runtime.sh --check    # 会报 Bot / 运行时缺失，正常；先按 checklist 建 Bot
 ```
 

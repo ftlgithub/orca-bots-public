@@ -90,13 +90,13 @@ if [ -z "$DIR" ]; then
   cat > "$DIR/README.md" <<'EOF'
 # Orca Bots demo 项目
 
-这是由 `orca-bots-public/scripts/create-demo-project.sh` 生成的本地 demo 仓库，用于验证票状态机与 `ticket.sh --local` 后端。它不依赖 GitLab / GitHub，也不会创建真实 MR。
+这是由 `orca-dev-team/scripts/create-demo-project.sh` 生成的本地 demo 仓库，用于验证票状态机与 `ticket.sh --local` 后端。它不依赖 GitLab / GitHub，也不会创建真实 MR。
 
 ## 内容
 
 - `.scratch/demo/issues/01-demo-ticket.md`：`ready-for-agent` 示例票（先做）
 - `.scratch/demo/issues/02-demo-ticket.md`：`ready-for-agent` 示例票，`Blocked by: 01`
-- `docs/agents/handoff.md`：交接 SOP / 票契约（来自 orca-bots-public）
+- `docs/agents/handoff.md`：交接 SOP / 票契约（来自 orca-dev-team）
 - `scripts/ticket.sh`、`scripts/predicates.sh`：本地票操作脚本与状态机单一源
 - `origin` 指向本机仓库自身（`receive.denyCurrentBranch=ignore`），`ticket.sh status` 的提交可以本地 push
 
@@ -122,7 +122,7 @@ git add -A && git commit -m "demo: close 01" && git push origin main
 ./scripts/ticket.sh next --local .scratch/demo/issues
 ```
 
-`ticket.sh` 只看当前工作目录所在的 git 仓库，所以请在本仓库根目录执行；不要从 `orca-bots-public` 根目录直接调用本仓库的脚本。
+`ticket.sh` 只看当前工作目录所在的 git 仓库，所以请在本仓库根目录执行；不要从 `orca-dev-team` 根目录直接调用本仓库的脚本。
 EOF
 
   cat > "$DIR/.gitignore" <<'EOF'
@@ -213,7 +213,7 @@ else
 fi
 
 cat <<EOF
-下一步（在 orca-bots-public 仓库根目录执行）：
+下一步（在 orca-dev-team 仓库根目录执行）：
   ./scripts/init-project.sh demo $(sh_quote "$DIR") --watcher none
 
 或直接验证本地票状态机（在 demo 仓库根目录执行）：

@@ -84,8 +84,8 @@ Bot 的对话记忆、automation UUID、项目注册表、认领锁全部是**�
 ## 6. 从别人那里拿到仓库后（推荐顺序）
 
 ```bash
-git clone <仓库地址> orca-bots-public
-cd orca-bots-public
+git clone <仓库地址> orca-dev-team
+cd orca-dev-team
 
 ./scripts/preflight.sh          # 1) 体检：先修 FAIL
 ./scripts/bootstrap.sh --dry-run # 2) 看计划，不做改动
