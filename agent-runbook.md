@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.2 |
-| 生效日期 | 2026-12-30 |
-| 变更说明 | 1.2：删除 DEV_PROMPT 旧并发口径备注，停滞说明指向现行实现 |
+| 版本 | 1.3 |
+| 生效日期 | 2027-01-01 |
+| 变更说明 | 1.3：stall-watch 单实例守卫硬化（原子接管 / pid 不可读按占锁 / 写锁失败清理）、`anomalous_idle` 每票每 episode 限频（`stall-anomalies.tsv`）、stall-notify 触发前检查 automation enabled |
 | 适用范围 | 给配置 agent 的运行时同步、项目登记、automation 创建与自检操作 |
 | 维护者 | 工程负责人 |
 | 相关文档 | [`workflow.md`](./workflow.md)、[`multi-project-setup.md`](./multi-project-setup.md)、[`handoff.md`](./handoff.md) |
@@ -565,7 +565,7 @@ tail -3 ~/.orca/ticket-watch/launchd.log
 `scripts/stall-watch.sh`（只读 watchdog）每隔 60s 扫登记项目的 `.scratch/*/issues/*.md`，把「票停住但接手方不在动」写成 `~/.orca/ticket-watch/stall.log` 的 `STALL ...` 行，冷却与去重状态记在自己的 state 文件里。**新 STALL 的判据 = idle 超该状态阈值 + 接手方缺席（无活 worker / 无新鲜锁）+ 票级冷却已过**；票状态变化算新 episode，立即告警。每个真正写出的 STALL 调用一次 `STALL_NOTIFY_CMD`，把 owner 通知接到下面这条链路：
 
 ```
-stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.sh --(全局 min_interval, orca automations run)--> 停滞告警 · chief automation
+stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.sh --(全局 min_interval, orca automations show enabled 检查, orca automations run)--> 停滞告警 · chief automation
                                                                                                   └─ 在 chief 与 owner 的 Home Chat 回报 1–3 行
 ```
 
@@ -576,12 +576,13 @@ stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.s
   - `PAUSED`：超阈值但接手方在场（活 worker / 新鲜锁）→ 只在「上一轮是 STALL/DEFER」时写一次 `PAUSED project=… ticket=… status=… reason=接手方在场`，删 `stall-alerts.tsv` 的 key（不再算未恢复），但**保留冷却账本**（`first_seen` / `last_notify` 不动）。
   - `RECOVERED`：idle 回落到阈值以下、票文件消失、或状态变成不巡检的值 → 写 `RECOVERED …`、删 key。
 - **账本清理规则（定死）**：只有「票文件消失」和「状态变成不巡检的值（`done` / `hold` / `ready-for-agent` / `needs-*` / 无 Status）」删 `stall-cooldown.tsv` 整行——下次进巡检状态是新 episode，立即告警；`PAUSED` 与「idle 回落」**都不清账本**（锁闪断不再 flood 就靠这条：idle 回落后再超阈值，900s 内只记 `DEFER`）。状态变化本身是新 episode，立即 STALL + notify，账本的 `status` / `first_seen` / `last_notify` 一起前移，不受冷却限制。
-- **两个 state 文件**（都在 `$STALL_STATE_DIR`，默认 `~/.orca/ticket-watch/`）：
+- **三个 state 文件**（都在 `$STALL_STATE_DIR`，默认 `~/.orca/ticket-watch/`）：
   - `stall-alerts.tsv`：两列 `key<TAB>first_epoch`，key = `project|rel|status|reason`，first 是本 episode 首次告警时间（格式与语义未变，chief automation 直接 `cat` 它）。
   - `stall-cooldown.tsv`：票级冷却账本，六列 `project<TAB>rel<TAB>status<TAB>first_seen<TAB>last_notify<TAB>last_idle`。缺行即无冷却；升级后首次运行若账本缺失而 `stall-alerts.tsv` 已有同 key，按「已告过」补账本、不补通知。列数/时间非法的行跳过并记 `WARN cooldown_row_invalid`。
+  - `stall-anomalies.tsv`：`anomalous_idle` 限频状态，四列 `project<TAB>rel<TAB>raw<TAB>clamped`（每票每异常 episode 一行，可用 `STALL_ANOMALIES_FILE` 覆盖）。`age` 回正常区间或票消失时清该票行；之后再异常重新记一次 `WARN anomalous_idle`。钳制行为不变（负→0、>2592000→2592000），STALL 行仍用钳制后的 `idle=`。
 
 - **`STALL_NOTIFY_CMD`（stall-watch.sh）**：以 `bash -c` 执行；通过环境变量传 `STALL_PROJECT` / `STALL_TICKET` / `STALL_STATUS` / `STALL_IDLE` / `STALL_REASON` / `STALL_HINT` / `STALL_STATE_DIR` / `STALL_LOG` / `STALL_ALERTS_FILE`。`DEFER` / `PAUSED` / `RECOVERED` 不调用；超时默认 20s（`STALL_NOTIFY_TIMEOUT`）；命令返回非 0 / 超时只在 `stall.log` 记 `NOTIFY fail rc=<rc> ...`，巡检继续、不循环重试。
-- **`stall-notify.sh`**：无模型脚本，只取 `stall.conf` 的 `automation` 与 `min_interval`，再调 `orca automations run <id> --json`：窗口内跳过记 `NOTIFY throttled ...`；成功写 `stall-notify.last` 并记 `NOTIFY triggered ...`；失败记 `NOTIFY fail rc=<rc> automation=<id> ...` 并 `exit 1`；缺 automation 记 `NOTIFY fail rc=2 automation=missing`。
+- **`stall-notify.sh`**：无模型脚本，只取 `stall.conf` 的 `automation` 与 `min_interval`。窗口内跳过记 `NOTIFY throttled ...`（连 `orca automations show` 也不调）；限频之后、`run` 之前调 `orca automations show <id> --json` 查 `result.automation.enabled`：`enabled=false` 记 `NOTIFY skipped automation=<id> ... reason=automation disabled` 并 `exit 0`（不调 `run`、不写 `stall-notify.last`）；`show` 失败 / 输出非 JSON / `ok=false` / 有 `error` / 无 `automation` 记 `NOTIFY skip automation=<id> ... reason=无法确认 automation 启用状态` 并 `exit 1`（不调 `run`）；`enabled=true` 才调 `orca automations run <id> --json`：成功写 `stall-notify.last` 并记 `NOTIFY triggered ...`；失败记 `NOTIFY fail rc=<rc> automation=<id> ...` 并 `exit 1`；缺 automation 记 `NOTIFY fail rc=2 automation=missing`。恢复告警：`orca automations edit <automation-id> --enabled --json`（或 UI 重新启用「停滞告警 · chief」）。
   一份 `stall.conf` 两个脚本各取自己的键，互不认识的键静默忽略（完整键表）：
   ```ini
   # ~/.orca/ticket-watch/stall.conf
@@ -609,12 +610,12 @@ stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.s
   pgrep -f 'stall-watch\.sh' | wc -l                # 必须是 1（macOS pgrep 没有 -c）
   tail -1 ~/.orca/ticket-watch/stall.log            # 启动行：notify=…、五个阈值、冷却=…s
   ```
-  macOS 上 `ps eww` 常读不到别的进程的环境；此时以启动行的 `notify=…` 为准，那是进程启动时从环境读到的值。重定向到 `stall-watch.out`（追加）是为了留 `DEFER ... waited=…s cooldown=…s` 这类只在 stderr 的诊断行；`>/dev/null` 会把它们丢掉。**同一 `STALL_STATE_DIR` 只跑一个实例**：重启前用 `pgrep -fl stall-watch.sh` 确认旧实例已退（上面的 `wc -l` 必须是 1）；多实例会非原子写 `stall-cooldown.tsv` / `stall-alerts.tsv`，而且不带 notify 的实例会推进冷却、导致**静默漏报**。
+  macOS 上 `ps eww` 常读不到别的进程的环境；此时以启动行的 `notify=…` 为准，那是进程启动时从环境读到的值。重定向到 `stall-watch.out`（追加）是为了留 `DEFER ... waited=…s cooldown=…s` 这类只在 stderr 的诊断行；`>/dev/null` 会把它们丢掉。**同一 `STALL_STATE_DIR` 只跑一个实例**：重启前用 `pgrep -fl stall-watch.sh` 确认旧实例已退（上面的 `wc -l` 必须是 1）；多实例会非原子写 `stall-cooldown.tsv` / `stall-alerts.tsv`，而且不带 notify 的实例会推进冷却、导致**静默漏报**。代码层面已有守卫：启动即 `mkdir $STALL_STATE_DIR/.stall-watch.lock`（可用 `STALL_LOCK_DIR` 覆盖），第二个实例 stderr 一行 `another instance holds … (pid=N)` 后直接退出（`--once` / `--dry-run` 退出码 2，不写 state、不 notify）；持锁进程已死时记 `WARN stale_lock`，通过接管 guard + 原子 rename 只允许一个竞争者替换残锁（并发接管不互删锁）；锁存在但 pid 不可读/半写（空文件、非数字、刚 mkdir 尚未落盘）先有界等待，仍不可读按占锁退出 rc=2（不写 state、不 notify、不 fail-open）；`lock_take` 写 pid/started 失败会清理锁目录并按占锁失败退出（不置 `LOCK_HELD`）；只有 state 目录/锁目录明确不可建（无主）时才记 `WARN lock_unavailable` 并照常巡检。**锁存在但不可读不再 fail-open**，避免双实例同时写 state / notify。
 - **数据卫生（WARN / ERROR 都落 `stall.log`）**：
-  - `WARN anomalous_idle … raw=…s clamped=…s`：票 mtime 在未来按 0 记、超过 30 天（2592000s）按 2592000 记，STALL 行的 `idle=` 用钳制后的值。
+  - `WARN anomalous_idle … raw=…s clamped=…s`：票 mtime 在未来按 0 记、超过 30 天（2592000s）按 2592000 记，STALL 行的 `idle=` 用钳制后的值。**每票每异常 episode 只记一次**（状态持久化在 `stall-anomalies.tsv`，可用 `STALL_ANOMALIES_FILE` 覆盖）；`age` 回正常区间或票消失后清 episode，再异常重新记一次，不再每轮每票刷屏。
   - `WARN workers_unavailable`：`orca orchestration worker-list` 失败，本轮降级只看 mtime（每轮最多一条）。
   - `WARN automations_unavailable`：`orca automations list` 失败，本轮降级、告警原因不含 automation 状态（每轮最多一条）；对应扫描 automation（待评审/待验收/待合并）未启用或未找到时，STALL 的 `reason=` 追加「（待评审/待验收/待合并扫描 · <项目> 未启用|未找到）」。
-  - `WARN conf_invalid` / `WARN cooldown_row_invalid` / `ERROR registry_missing` / `ERROR alerts_unwritable` / `ERROR cooldown_write`：配置非法、账本坏行、注册表缺失、state 不可写；`--once` 遇到 critical 错误退出码非 0。每轮 stderr 里未归类的错误也逐行以 `ERROR` 前缀追加进 `stall.log`。
+  - `WARN conf_invalid` / `WARN cooldown_row_invalid` / `ERROR registry_missing` / `ERROR alerts_unwritable` / `ERROR cooldown_write` / `ERROR anomalies_write`：配置非法、账本坏行、注册表缺失、state 不可写；`--once` 遇到 critical 错误退出码非 0。每轮 stderr 里未归类的错误也逐行以 `ERROR` 前缀追加进 `stall.log`。
   - `DEFER` 与 `--dry-run` 的 SKIP 说明是诊断行，只走 stderr（常驻重定向文件如 `stall-watch.out` / watcher 守护拉起的 `stall.out`），不进 `stall.log`。
 - **排障**（全看 `stall.log`）：
   ```bash
@@ -622,6 +623,7 @@ stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.s
   grep -E ' WARN | ERROR ' ~/.orca/ticket-watch/stall.log   # 卫生警告与 stall-watch 自身错误
   cat ~/.orca/ticket-watch/stall-alerts.tsv                 # 当前未恢复 key（空=全部恢复）
   cat ~/.orca/ticket-watch/stall-cooldown.tsv               # 票级冷却账本：last_notify 决定还要等多久
+  cat ~/.orca/ticket-watch/stall-anomalies.tsv              # 当前 anomalous_idle episode 去重状态
   cat ~/.orca/ticket-watch/stall-notify.last                # 上次真正触发 automation 的 epoch 秒
   cat ~/.orca/ticket-watch/stall.conf                       # automation / 限频 / 阈值 / 冷却
   ```
@@ -629,19 +631,21 @@ stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.s
   - 同票同状态只该出现 1 行 `STALL`，其后是 stderr 的 `DEFER`；`stall-cooldown.tsv` 里该票 `last_notify` 距今 < `renotify_seconds` → 冷却中，正常。
   - 卡住却完全没有 `STALL`：查 `stall-cooldown.tsv` 是否有该票（`PAUSED` / idle 回落会保留行，900s 内不再报），以及 `stall-alerts.tsv` 是否还挂着上一条 key。
   - 新 STALL 没通知：先看 `stall.log` 是否有 `NOTIFY fail`（rc=7 类看命令、rc=124 是超时），再看 `stall-notify.last` 是否在 60s 全局窗口内被限频，最后确认常驻进程带 `STALL_NOTIFY_CMD`（启动行 `notify=`）。
-  - `STALL` 的 `idle=` 出现 30 天量级：那是钳制值，看同轮 `WARN anomalous_idle` 里的 `raw=` 才是真实 mtime。
-  - 看到 `another instance holds <lock> (pid=N)`：先 `pgrep -fl stall-watch.sh` 与 `cat <lock>/pid`（默认 `~/.orca/ticket-watch/.stall-watch.lock/pid`，可用 `STALL_LOCK_DIR` 覆盖），确认哪个是该留的（带 `STALL_NOTIFY_CMD` 的那个，启动行 `notify=` 非 `none`），杀掉其余的再按上面的命令重启；`WARN stale_lock` 只是接管了残锁，`WARN lock_unavailable` 说明锁目录不可读/不可建（巡检照常，先修 state 目录权限）。
+  - 看到 `NOTIFY skipped ... reason=automation disabled`：automation 被关闭，`stall-notify.sh` 不调 `run`、不写 `stall-notify.last`；需要恢复告警时执行 `orca automations edit <automation-id> --enabled --json`（或 UI 启用），下一个 STALL 就会触发。看到 `NOTIFY skip ... reason=无法确认 automation 启用状态`：`orca automations show` 失败或输出不可解析（`ok=false` / `error` / 无 `automation` / 非 JSON），先跑 `orca automations show <automation-id> --json` 核对 CLI 与 automation id，修好后下一个 STALL 重试。
+  - `STALL` 的 `idle=` 出现 30 天量级：那是钳制值，看首次 `WARN anomalous_idle` 里的 `raw=` 才是真实 mtime；同票持续异常不再每轮记 WARN，`stall-anomalies.tsv` 里该票行未清就是仍在同一 episode。
+  - 看到 `another instance holds <lock> (pid=N)`：先 `pgrep -fl stall-watch.sh` 与 `cat <lock>/pid`（默认 `~/.orca/ticket-watch/.stall-watch.lock/pid`，可用 `STALL_LOCK_DIR` 覆盖），确认哪个是该留的（带 `STALL_NOTIFY_CMD` 的那个，启动行 `notify=` 非 `none`），杀掉其余的再按上面的命令重启；`WARN stale_lock` 只是原子接管了残锁；`WARN lock_unavailable` 说明 state 目录/锁目录明确不可建（无主；巡检照常，先修目录权限）；若 stderr 指认 `(pid=unreadable)` 且 `.stall-watch.lock` 存在但 pid 空/非数字，说明锁目录半写或状态不明，按占锁退出（rc=2）处理：确认没有活实例后清残锁再重启，不要并发起两个实例。
 
-  **e2e 必须用临时 state（四件套）**：任何手工验证/单测/e2e 写 state 的命令（`stall-watch.sh`、`stall-notify.sh`）都必须把 `STALL_STATE_DIR` / `STALL_LOG` / `STALL_ALERTS_FILE` / `STALL_COOLDOWN_FILE`（需要时再加 `STALL_CONF`）指向临时目录，**绝不写**生产 `~/.orca/ticket-watch/stall.log` / `stall-alerts.tsv` / `stall-cooldown.tsv` / `stall-notify.last`；否则临时项目的假 key 会留在生产 state，永远等不到 `RECOVERED`、让告警一直挂着。若演示确实要触发真 automation，也在临时 state 下进行，结束后删临时目录；若曾写生产 state，必须用 `done` 票再跑一次 `--once` 触发 `RECOVERED` 清记录。
+  **e2e 必须用临时 state（默认四件套 + `stall-anomalies.tsv`）**：任何手工验证/单测/e2e 写 state 的命令（`stall-watch.sh`、`stall-notify.sh`）都必须把 `STALL_STATE_DIR` / `STALL_LOG` / `STALL_ALERTS_FILE` / `STALL_COOLDOWN_FILE` / `STALL_ANOMALIES_FILE`（需要时再加 `STALL_CONF`）指向临时目录，**绝不写**生产 `~/.orca/ticket-watch/stall.log` / `stall-alerts.tsv` / `stall-cooldown.tsv` / `stall-anomalies.tsv` / `stall-notify.last`；否则临时项目的假 key 会留在生产 state，永远等不到 `RECOVERED`、让告警一直挂着。若演示确实要触发真 automation，也在临时 state 下进行，结束后删临时目录；若曾写生产 state，必须用 `done` 票再跑一次 `--once` 触发 `RECOVERED` 清记录。
   ```bash
   T="$(mktemp -d)"
   STALL_STATE_DIR="$T/state" STALL_LOG="$T/state/stall.log" \
     STALL_ALERTS_FILE="$T/state/stall-alerts.tsv" STALL_COOLDOWN_FILE="$T/state/stall-cooldown.tsv" \
+    STALL_ANOMALIES_FILE="$T/state/stall-anomalies.tsv" \
     STALL_NOTIFY_CMD="$HOME/.orca/bin/stall-notify.sh" ~/.orca/bin/stall-watch.sh --once --project <临时项目>
   # 临时 state 下 stall.log 记 STALL / NOTIFY ...；生产 state 不受影响；结束 rm -rf "$T"
   ```
   同一临时项目上演示冷却：固定 `STALL_NOW=<epoch>`（仅测试用）在同一 `STALL_COOLDOWN_FILE` 下连跑两轮，第二轮同一票同一状态只出现 `DEFER`（stderr），不写 `STALL`、不再调 notify。若要在临时 state 下直接测 `stall-notify.sh`，再补 `STALL_CONF=<临时 conf>`（或复制生产 `stall.conf` 到临时目录，只读 automation id）。
-- **自检**（桩 `orca`，不触发真 automation）：`./scripts/tests/test-stall-watch.sh`（阈值/冷却/三态/升级兼容/隔离/卫生/notify 一次/超时）、`./scripts/tests/test-stall-notify.sh`（限频/失败/缺配置/配置解析/阈值键忽略）。
+- **自检**（桩 `orca`，不触发真 automation）：`./scripts/tests/test-stall-watch.sh`（阈值/冷却/三态/升级兼容/隔离/单实例守卫/`anomalous_idle` 限频/卫生/notify 一次/超时）、`./scripts/tests/test-stall-notify.sh`（限频/失败/缺配置/配置解析/阈值键忽略/enabled 检查：先 show 再 run、disabled skipped、show 失败 skip、限频不调 show）。
 
 ### 5.10 TCC 受限目录（`~/Documents` 等）的替代方案
 

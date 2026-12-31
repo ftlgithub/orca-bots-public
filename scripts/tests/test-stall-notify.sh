@@ -5,6 +5,11 @@
 #   3 orca 失败：exit 1 + stall.log 记 NOTIFY fail 行（带 rc）
 #   4 未配置 automation：exit 1 + NOTIFY fail rc=2 automation=missing
 #   5 配置文件：注释/空白/双引号可读
+#   6 conf 阈值键忽略
+#   7 enabled=true：先 show 再 run，沿用原逻辑
+#   8 enabled=false：只记 NOTIFY skipped，exit 0，不 run、不写 last
+#   9 show 失败/非 JSON/ok=false/error/无 automation：记 NOTIFY skip，exit 1，不 run
+#  10 限频窗口内不调 show
 #
 # 用法：./scripts/tests/test-stall-notify.sh
 set -uo pipefail
@@ -46,6 +51,34 @@ new_case() {
   cat >"$B/orca" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_ORCA_LOG"
+if [ "$1 $2" = 'automations show' ]; then
+  if [ "${STUB_SHOW_FAIL:-0}" = 1 ]; then
+    echo '{"ok":false,"error":{"message":"show boom"}}'
+    exit 1
+  fi
+  if [ "${STUB_SHOW_BADJSON:-0}" = 1 ]; then
+    echo 'not json'
+    exit 0
+  fi
+  if [ "${STUB_SHOW_OKFALSE:-0}" = 1 ]; then
+    echo '{"ok":false,"result":{"automation":{"enabled":true}}}'
+    exit 0
+  fi
+  if [ "${STUB_SHOW_ERROR:-0}" = 1 ]; then
+    echo '{"ok":true,"error":{"message":"denied"},"result":{"automation":{"enabled":true}}}'
+    exit 0
+  fi
+  if [ "${STUB_SHOW_NOAUTO:-0}" = 1 ]; then
+    echo '{"ok":true,"result":{}}'
+    exit 0
+  fi
+  if [ "${STUB_SHOW_DISABLED:-0}" = 1 ]; then
+    echo '{"ok":true,"result":{"automation":{"enabled":false}}}'
+    exit 0
+  fi
+  echo '{"ok":true,"result":{"automation":{"enabled":true}}}'
+  exit 0
+fi
 if [ "${STUB_ORCA_FAIL:-0}" = 1 ]; then
   echo '{"ok":false,"error":{"message":"boom"}}'
   exit 1
@@ -64,7 +97,8 @@ STUB
   case "$STALL_LOG" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_LOG 不在临时目录：$STALL_LOG" >&2; exit 2 ;; esac
   case "$STALL_ALERTS_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_ALERTS_FILE 不在临时目录：$STALL_ALERTS_FILE" >&2; exit 2 ;; esac
   export STUB_ORCA_LOG="$d/orca-calls.log"
-  unset STALL_ALERT_AUTOMATION STALL_NOTIFY_MIN_INTERVAL STALL_NOTIFY_NOW STUB_ORCA_FAIL STUB_ORCA_BADJSON
+  unset STALL_ALERT_AUTOMATION STALL_NOTIFY_MIN_INTERVAL STALL_NOTIFY_NOW STUB_ORCA_FAIL STUB_ORCA_BADJSON \
+    STUB_SHOW_FAIL STUB_SHOW_BADJSON STUB_SHOW_OKFALSE STUB_SHOW_ERROR STUB_SHOW_NOAUTO STUB_SHOW_DISABLED
   printf 'automation=auto-test-123\nmin_interval=60\n' >"$STALL_CONF"
   printf '\n--- %s ---\n' "$CASE"
 }
@@ -75,6 +109,13 @@ run_notify() {
 }
 haslog() { grep -q -- "$1" "$STALL_LOG" 2>/dev/null && ok "$2" || bad "$2" "$(tail -2 "$STALL_LOG" 2>/dev/null)"; }
 orcacalls() { if [ -f "$STUB_ORCA_LOG" ]; then grep -c '^automations run ' "$STUB_ORCA_LOG"; else echo 0; fi; }
+showcalls() { if [ -f "$STUB_ORCA_LOG" ]; then grep -c '^automations show ' "$STUB_ORCA_LOG"; else echo 0; fi; }
+show_before_run() {
+  local s r
+  s="$(grep -n '^automations show ' "$STUB_ORCA_LOG" 2>/dev/null | head -1 | cut -d: -f1)"
+  r="$(grep -n '^automations run ' "$STUB_ORCA_LOG" 2>/dev/null | head -1 | cut -d: -f1)"
+  [ -n "$s" ] && [ -n "$r" ] && [ "$s" -lt "$r" ]
+}
 
 printf 'stall-notify.sh 自检\n'
 
@@ -152,6 +193,58 @@ run_notify
 [ "$RC" = 0 ] && ok '窗口内退出 0' || bad '窗口内退出 0' "rc=$RC"
 [ "$(orcacalls)" = 1 ] && ok '窗口内不调 orca（仍按 min_interval=60）' || bad '窗口内不调 orca' "$(orcacalls)"
 haslog 'NOTIFY throttled automation=auto-test-123 waited=30s window=60s' '阈值键不改变限频窗口（仍 window=60s）'
+
+section '7. enabled=true：先 show 再 run，沿用原逻辑'
+new_case 'enabled-true'
+export STALL_NOTIFY_NOW=6000 STALL_PROJECT=proj STALL_TICKET=.scratch/demo/issues/07-g.md STALL_STATUS=in-progress
+run_notify
+[ "$RC" = 0 ] && ok '退出码 0' || bad '退出码 0' "rc=$RC out=$OUT"
+[ "$(showcalls)" = 1 ] && ok '调 show 一次' || bad '调 show 一次' "$(cat "$STUB_ORCA_LOG" 2>/dev/null)"
+grep -q '^automations show auto-test-123 --json$' "$STUB_ORCA_LOG" && ok 'show 参数正确（automations show <id> --json）' || bad 'show 参数正确' "$(cat "$STUB_ORCA_LOG")"
+show_before_run && ok '先 show 后 run' || bad '先 show 后 run' "$(cat "$STUB_ORCA_LOG")"
+[ "$(orcacalls)" = 1 ] && ok '调 run 一次' || bad '调 run 一次' "$(cat "$STUB_ORCA_LOG")"
+haslog 'NOTIFY triggered automation=auto-test-123 project=proj ticket=.scratch/demo/issues/07-g.md status=in-progress' '日志有 NOTIFY triggered'
+[ "$(cat "$STALL_STATE_DIR/stall-notify.last" 2>/dev/null)" = 6000 ] && ok 'last 时间戳已写' || bad 'last 时间戳已写' "$(cat "$STALL_STATE_DIR/stall-notify.last" 2>/dev/null)"
+
+section '8. enabled=false：只记 skipped，exit 0，不 run、不写 last'
+new_case 'enabled-false'
+export STUB_SHOW_DISABLED=1 STALL_NOTIFY_NOW=7000 STALL_PROJECT=proj STALL_TICKET=.scratch/demo/issues/08-h.md STALL_STATUS=in-review
+run_notify
+[ "$RC" = 0 ] && ok '退出码 0' || bad '退出码 0' "rc=$RC out=$OUT"
+[ "$(showcalls)" = 1 ] && ok '调 show 一次' || bad '调 show 一次' "$(cat "$STUB_ORCA_LOG" 2>/dev/null)"
+[ "$(orcacalls)" = 0 ] && ok '不调 run' || bad '不调 run' "$(cat "$STUB_ORCA_LOG" 2>/dev/null)"
+haslog 'NOTIFY skipped automation=auto-test-123 project=proj ticket=.scratch/demo/issues/08-h.md status=in-review reason=automation disabled' '日志有 NOTIFY skipped ... reason=automation disabled'
+[ ! -f "$STALL_STATE_DIR/stall-notify.last" ] && ok '不写 last' || bad '不写 last' "$(cat "$STALL_STATE_DIR/stall-notify.last" 2>/dev/null)"
+
+section '9. show 失败/非 JSON/ok=false/error/无 automation：skip + exit 1，不 run'
+for show_case in fail badjson okfalse error noauto; do
+  case "$show_case" in
+    fail) var=STUB_SHOW_FAIL ;;
+    badjson) var=STUB_SHOW_BADJSON ;;
+    okfalse) var=STUB_SHOW_OKFALSE ;;
+    error) var=STUB_SHOW_ERROR ;;
+    noauto) var=STUB_SHOW_NOAUTO ;;
+  esac
+  new_case "show-$show_case"
+  export "$var=1" STALL_NOTIFY_NOW=8000 STALL_PROJECT=proj STALL_TICKET=".scratch/demo/issues/09-$show_case.md" STALL_STATUS=in-progress
+  run_notify
+  [ "$RC" = 1 ] && ok "show ${show_case}：退出码 1" || bad "show ${show_case}：退出码 1" "rc=$RC out=$OUT"
+  [ "$(orcacalls)" = 0 ] && ok "show ${show_case}：不调 run" || bad "show ${show_case}：不调 run" "$(cat "$STUB_ORCA_LOG" 2>/dev/null)"
+  haslog "NOTIFY skip automation=auto-test-123 project=proj ticket=.scratch/demo/issues/09-$show_case.md status=in-progress reason=无法确认 automation 启用状态" "show ${show_case}：日志有 NOTIFY skip ... reason=无法确认 automation 启用状态"
+  [ ! -f "$STALL_STATE_DIR/stall-notify.last" ] && ok "show ${show_case}：不写 last" || bad "show ${show_case}：不写 last"
+done
+
+section '10. 限频窗口内不调 show'
+new_case 'throttle-no-show'
+export STALL_NOTIFY_NOW=9000 STALL_PROJECT=proj STALL_TICKET=.scratch/demo/issues/10-i.md STALL_STATUS=in-progress
+run_notify
+[ "$RC" = 0 ] && [ "$(showcalls)" = 1 ] && ok '首次调 show 一次' || bad '首次调 show 一次' "rc=$RC showcalls=$(showcalls)"
+export STALL_NOTIFY_NOW=9030
+run_notify
+[ "$RC" = 0 ] && ok '窗口内退出 0' || bad '窗口内退出 0' "rc=$RC"
+[ "$(showcalls)" = 1 ] && ok '窗口内不再调 show' || bad '窗口内不再调 show' "showcalls=$(showcalls)"
+[ "$(orcacalls)" = 1 ] && ok '窗口内不再调 run' || bad '窗口内不再调 run' "calls=$(orcacalls)"
+haslog 'NOTIFY throttled automation=auto-test-123 waited=30s window=60s' '日志有 NOTIFY throttled'
 
 PROD_VERDICT="$(prod_state_verdict "$PROD_HOME" "$PROD_BEFORE" "$WORK")"
 PROD_RC=$?

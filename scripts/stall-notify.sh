@@ -15,9 +15,12 @@
 #       本脚本不读这些键，静默忽略，不影响限频。这份 conf 不是 ticket-watch.sh --config 的配置。
 #
 # 行为：
-#   - 限频：窗口内只调用一次 `orca automations run <id> --json`，其余记 NOTIFY throttled 并 exit 0；
-#   - 成功：写 stall-notify.last 时间戳，stall.log 记 NOTIFY triggered ...，exit 0；
-#   - orca 失败 / 输出非 ok：stall.log 记 NOTIFY fail rc=<rc> ...，exit 1；
+#   - 限频：窗口内记 NOTIFY throttled 并 exit 0（不查启用状态、不调 run）；
+#   - 启用检查（限频之后、run 之前）：调 `orca automations show <id> --json` 读 result.automation.enabled；
+#     enabled=false：只记 NOTIFY skipped ... reason=automation disabled，exit 0，不调 run、不写 last；
+#     show 失败 / 输出不可解析 / ok=false / error / 无 automation：记 NOTIFY skip ... reason=无法确认 automation 启用状态，exit 1，不调 run；
+#   - enabled=true：调 `orca automations run <id> --json`；成功写 stall-notify.last 时间戳，stall.log 记 NOTIFY triggered ...，exit 0；
+#   - run 失败 / 输出非 ok：stall.log 记 NOTIFY fail rc=<rc> ...，exit 1；
 #   - 未配置 automation：stall.log 记 NOTIFY fail rc=2 automation=missing ...，exit 1。
 #
 # 环境变量：
@@ -81,6 +84,31 @@ LAST="$(cat "$STATE_FILE" 2>/dev/null || true)"
 case "$LAST" in '' | *[!0-9]*) LAST=0 ;; esac
 if [ "$LAST" -gt 0 ] && [ $((NOW - LAST)) -lt "$MIN_INTERVAL" ]; then
   log_line "NOTIFY throttled automation=$AUTOMATION waited=$((NOW - LAST))s window=${MIN_INTERVAL}s $CTX"
+  exit 0
+fi
+
+# 先查 automation 是否启用；关闭时不触发，避免绕开 enabled 状态
+STATE_JSON="$("$ORCA" automations show "$AUTOMATION" --json 2>&1)"
+STATE_RC=$?
+ENABLED="$(printf '%s' "$STATE_JSON" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+a = (d.get("result") or {}).get("automation") or {}
+if d.get("ok") is False or d.get("error") or not a:
+    raise SystemExit(1)
+print("1" if a.get("enabled") is True else "0")
+' 2>/dev/null)"
+
+if [ "$STATE_RC" -ne 0 ] || [ -z "$ENABLED" ]; then
+  log_line "NOTIFY skip automation=$AUTOMATION $CTX reason=无法确认 automation 启用状态"
+  exit 1
+fi
+
+if [ "$ENABLED" != "1" ]; then
+  log_line "NOTIFY skipped automation=$AUTOMATION $CTX reason=automation disabled"
   exit 0
 fi
 

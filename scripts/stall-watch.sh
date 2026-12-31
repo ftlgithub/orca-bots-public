@@ -20,8 +20,9 @@
 #   --once 以 exit 2 退出，常驻模式只记一次并继续（注册表可能稍后出现）。
 #
 # 数据卫生：
-#   idle 为负按 0 记、超过 2592000s（30 天）按 2592000 记，各写一行 WARN anomalous_idle；
-#   STALL 行里的 idle= 用钳制后的值。
+#   idle 为负按 0 记、超过 2592000s（30 天）按 2592000 记；STALL 行里的 idle= 用钳制后的值。
+#   WARN anomalous_idle 按「每票每异常 episode」限频：只记首次一行（含 project/ticket/raw/clamped），
+#   状态持久化在 stall-anomalies.tsv；age 回正常区间或票消失时清该票 episode，再异常重新记一次。
 #   worker-list 不可用时每轮最多一条 WARN workers_unavailable（票级原因照旧）。
 #   automations list 不可用时每轮一条 WARN automations_unavailable，告警原因降级为原样；
 #   对应扫描 automation 未启用/未找到时，STALL reason 追加「（待评审/待验收/待合并扫描 · <项目> 未启用|未找到）」。
@@ -55,6 +56,8 @@
 #                     状态变化立即重报；PAUSED / idle 回落保留账本，只有票消失或出巡检状态清行。
 #                     账本缺失但 stall-alerts.tsv 已有同 key（升级）时按「已告过」补账本，不补通知。
 #   按票冷却是本脚本单点负责；stall-notify.sh 只有全局 min_interval，不做第二份按票状态。
+#   stall-anomalies.tsv anomalous_idle 每票每 episode 限频状态，列 project<TAB>rel<TAB>raw<TAB>clamped；
+#                     age 回正常区间或票消失时清该票行，再异常重新记一次 WARN。
 #
 # 告警行：STALL project=… ticket=… status=… idle=…s reason=… hint=…
 #
@@ -69,6 +72,7 @@
 #   STALL_ALERTS_FILE    去重状态文件（默认 $STALL_STATE_DIR/stall-alerts.tsv）；
 #                        测试/e2e 应指向临时路径，别写生产 state
 #   STALL_COOLDOWN_FILE  冷却账本（默认 $STALL_STATE_DIR/stall-cooldown.tsv）
+#   STALL_ANOMALIES_FILE anomalous_idle 限频状态（默认 $STALL_STATE_DIR/stall-anomalies.tsv）
 #   STALL_CONF           阈值/冷却配置文件（默认 $STALL_STATE_DIR/stall.conf）；
 #                        读 progress_seconds / review_seconds / qa_seconds / dev_seconds /
 #                        merge_seconds / renotify_seconds，优先级 env > conf > 默认。
@@ -83,8 +87,12 @@
 #                        同一时刻只允许一个实例写 state / notify，第二个实例（含 --dry-run）
 #                        启动即退出，stderr 一行 `stall-watch: another instance holds <lock> (pid=N)`，
 #                        --once 退出码 2；PID 仍活时一律按占锁处理（不看锁目录 mtime）。
-#                        持锁进程已死 → WARN stale_lock 后接管，巡检继续；锁不可读 / 不可建 /
-#                        PID 解析失败 → WARN lock_unavailable 后照常巡检（fail-open）。
+#                        锁存在但 pid 不可读/半写（空文件、非数字、刚 mkdir 尚未落盘）先有界等待，
+#                        仍不可读按占锁退出 rc=2（不写 state、不 notify、不 fail-open）。
+#                        持锁进程已死 → WARN stale_lock 后接管：接管 guard + 原子 rename 残锁目录，
+#                        只有一个竞争者成功替换，并发接管不互删锁。
+#                        只有 state 目录/锁目录明确不可建（无主）才 WARN lock_unavailable 后继续巡检；
+#                        lock_take 写 pid/started 失败会清理锁目录并按占锁失败退出（不置 LOCK_HELD）。
 #                        --dry-run 同样受锁约束；EXIT / INT / TERM 释放锁，SIGKILL 残锁走接管。
 set -uo pipefail
 # fd 3 = 真实 stderr：DEFER / dry-run 说明这类诊断行走 fd 3，不被「错误收编」逻辑当成 ERROR。
@@ -98,6 +106,7 @@ STATE_ROOT="${STALL_STATE_DIR:-$HOME/.orca/ticket-watch}"
 LOG="${STALL_LOG:-$STATE_ROOT/stall.log}"
 ALERTS_FILE="${STALL_ALERTS_FILE:-$STATE_ROOT/stall-alerts.tsv}"
 COOLDOWN_FILE="${STALL_COOLDOWN_FILE:-$STATE_ROOT/stall-cooldown.tsv}"
+ANOMALIES_FILE="${STALL_ANOMALIES_FILE:-$STATE_ROOT/stall-anomalies.tsv}"
 NOW_OVERRIDE="${STALL_NOW:-}"
 case "$NOW_OVERRIDE" in '' | *[!0-9]*) NOW_OVERRIDE="" ;; esac
 INTERVAL=60
@@ -116,6 +125,7 @@ while [ $# -gt 0 ]; do
       STATE_ROOT="${2:-}"
       ALERTS_FILE="$STATE_ROOT/stall-alerts.tsv"
       COOLDOWN_FILE="$STATE_ROOT/stall-cooldown.tsv"
+      ANOMALIES_FILE="$STATE_ROOT/stall-anomalies.tsv"
       shift
       ;;
     --log) LOG="${2:-}"; shift ;;
@@ -141,55 +151,164 @@ log_line() {
 # ---- 单实例守卫：同一 state dir 同一时刻只允许一个实例 ----
 # mkdir 原子创建，不用 flock（macOS 无该命令）；macOS / Linux 语义一致。
 # 取不到锁：stderr 指认持锁 PID 后退出，不写 state、不 notify、不忙等重试。
-# 持锁进程已死：WARN stale_lock 后接管；锁不可读 / 不可建 / PID 解析失败：WARN 后照常巡检。
+# 锁存在但 pid 不可读/半写：有界等待后按占锁退出；只有锁明确不可建（无主）才 fail-open WARN。
 LOCK_DIR="${STALL_LOCK_DIR:-$STATE_ROOT/.stall-watch.lock}"
+LOCK_GUARD_DIR="${LOCK_DIR}.takeover"
 LOCK_STATUS=held
 LOCK_HELD=0
+LOCK_GUARD_HELD=0
 LOCK_OWNER_PID=""
 LOCK_REASON=""
 
 lock_read_pid() { cat "$LOCK_DIR/pid" 2>/dev/null || true; }
 
+# 取锁：0=得到锁；1=锁路径已被占用；2=锁目录明确不可建（无主）；3=写 pid/started 失败（已清理）。
 lock_take() {
   mkdir -p "$STATE_ROOT" 2>/dev/null || true
-  mkdir "$LOCK_DIR" 2>/dev/null || return 1
-  printf '%s\n' "$$" >"$LOCK_DIR/pid" 2>/dev/null || true
-  printf '%s\n' "$(now)" >"$LOCK_DIR/started" 2>/dev/null || true
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    if [ -e "$LOCK_DIR" ]; then return 1; fi
+    return 2
+  fi
+  if ! printf '%s\n' "$$" >"$LOCK_DIR/pid" 2>/dev/null; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+    return 3
+  fi
+  if ! printf '%s\n' "$(now)" >"$LOCK_DIR/started" 2>/dev/null; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+    return 3
+  fi
   LOCK_HELD=1
   LOCK_STATUS=held
   return 0
 }
 
-# mkdir 与写 pid 之间有极短窗口：竞争者先等持锁方把 pid 落盘，再判断。
-lock_acquire() {
-  local pid i
-  lock_take && return 0
-  pid=""
-  i=0
-  while [ "$i" -lt 10 ]; do
-    pid="$(lock_read_pid)"
-    case "$pid" in
-      '' | *[!0-9]*) i=$((i + 1)); sleep 0.05 ;;
-      *) break ;;
-    esac
-  done
-  case "$pid" in
-    '' | *[!0-9]*) LOCK_STATUS=unavailable; LOCK_REASON=pid_unreadable; return 2 ;;
-  esac
-  if kill -0 "$pid" 2>/dev/null; then
-    LOCK_OWNER_PID="$pid"
-    LOCK_STATUS=busy
+# 接管互斥：并发竞争者只有一个能拿到 guard 并替换残锁，落选者不会删对方的新锁。
+lock_guard_take() {
+  mkdir "$LOCK_GUARD_DIR" 2>/dev/null || return 1
+  if ! printf '%s\n' "$$" >"$LOCK_GUARD_DIR/pid" 2>/dev/null; then
+    rm -rf "$LOCK_GUARD_DIR" 2>/dev/null || true
     return 1
   fi
-  log_line "WARN stale_lock lock=$LOCK_DIR pid=$pid"
-  rm -rf "$LOCK_DIR" 2>/dev/null || true
-  lock_take && return 0
-  LOCK_STATUS=unavailable
-  LOCK_REASON=takeover_failed
-  return 2
+  if ! printf '%s\n' "$(now)" >"$LOCK_GUARD_DIR/started" 2>/dev/null; then
+    rm -rf "$LOCK_GUARD_DIR" 2>/dev/null || true
+    return 1
+  fi
+  LOCK_GUARD_HELD=1
+  return 0
+}
+
+lock_guard_release() {
+  [ "$LOCK_GUARD_HELD" -eq 1 ] || return 0
+  if [ "$(cat "$LOCK_GUARD_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
+    rm -rf "$LOCK_GUARD_DIR" 2>/dev/null || true
+  fi
+  LOCK_GUARD_HELD=0
+}
+
+# mkdir 与写 pid 之间有极短窗口：竞争者先等持锁方把 pid 落盘，再判断。
+lock_acquire() {
+  local pid i rc stale curpid gpid wait_i gone
+  i=0
+  while [ "$i" -lt 20 ]; do
+    i=$((i + 1))
+    lock_take
+    rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      2)
+        LOCK_STATUS=unavailable
+        LOCK_REASON=lock_uncreatable
+        return 2
+        ;;
+      3)
+        LOCK_OWNER_PID=unknown
+        LOCK_STATUS=busy
+        return 1
+        ;;
+    esac
+    # rc=1：锁路径已存在；有界等待持锁方把 pid 落盘。
+    pid=""
+    wait_i=0
+    gone=0
+    while [ "$wait_i" -lt 10 ]; do
+      if [ ! -e "$LOCK_DIR" ]; then gone=1; break; fi
+      pid="$(lock_read_pid)"
+      case "$pid" in
+        '' | *[!0-9]*) wait_i=$((wait_i + 1)); sleep 0.05 ;;
+        *) break ;;
+      esac
+    done
+    if [ "$gone" -eq 1 ]; then continue; fi
+    case "$pid" in
+      '' | *[!0-9]*)
+        LOCK_OWNER_PID=unreadable
+        LOCK_STATUS=busy
+        return 1
+        ;;
+    esac
+    if kill -0 "$pid" 2>/dev/null; then
+      LOCK_OWNER_PID="$pid"
+      LOCK_STATUS=busy
+      return 1
+    fi
+    # pid 已死：拿 guard 后才替换残锁；拿到后复核 pid 仍是那个死者。
+    if lock_guard_take; then
+      if [ "$(cat "$LOCK_GUARD_DIR/pid" 2>/dev/null || true)" != "$$" ]; then
+        LOCK_GUARD_HELD=0
+        sleep 0.05
+        continue
+      fi
+      curpid="$(lock_read_pid)"
+      if [ "$curpid" = "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        log_line "WARN stale_lock lock=$LOCK_DIR pid=$pid"
+        stale="${LOCK_DIR}.stale.$$.$i"
+        if mv "$LOCK_DIR" "$stale" 2>/dev/null; then
+          rm -rf "$stale" 2>/dev/null || true
+        fi
+        lock_take
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+          lock_guard_release
+          return 0
+        fi
+        lock_guard_release
+        case "$rc" in
+          2)
+            LOCK_STATUS=unavailable
+            LOCK_REASON=lock_uncreatable
+            return 2
+            ;;
+          3)
+            LOCK_OWNER_PID=unknown
+            LOCK_STATUS=busy
+            return 1
+            ;;
+          *) continue ;;
+        esac
+      fi
+      lock_guard_release
+      continue
+    fi
+    sleep 0.05
+    gpid="$(cat "$LOCK_GUARD_DIR/pid" 2>/dev/null || true)"
+    case "$gpid" in
+      '' | *[!0-9]*) ;;
+      *)
+        if ! kill -0 "$gpid" 2>/dev/null; then
+          if mv "$LOCK_GUARD_DIR" "${LOCK_GUARD_DIR}.stale.$$.$i" 2>/dev/null; then
+            rm -rf "${LOCK_GUARD_DIR}.stale.$$.$i" 2>/dev/null || true
+          fi
+        fi
+        ;;
+    esac
+  done
+  LOCK_OWNER_PID=unknown
+  LOCK_STATUS=busy
+  return 1
 }
 
 lock_release() {
+  lock_guard_release
   [ "$LOCK_HELD" -eq 1 ] || return 0
   if [ "$(lock_read_pid)" = "$$" ]; then rm -rf "$LOCK_DIR" 2>/dev/null || true; fi
   LOCK_HELD=0
@@ -428,6 +547,22 @@ alerts_del_ticket() { # <project> <rel>
     && mv "$tmp" "$ALERTS_FILE"
 }
 
+# ---- stall-anomalies.tsv（anomalous_idle 每票每 episode 限频） ----
+# 行格式：project<TAB>rel<TAB>raw<TAB>clamped；只记录本轮仍处于异常 episode 的票。
+anom_load() {
+  : >"$ANOM_WORK"
+  [ -f "$ANOMALIES_FILE" ] || return 0
+  awk -F'\t' 'NF>=2 && $1!="" && $2!=""' "$ANOMALIES_FILE" >"$ANOM_WORK" 2>/dev/null || true
+}
+
+anom_has() { # <project> <rel>
+  awk -F'\t' -v p="$1" -v r="$2" '$1==p && $2==r {found=1} END{exit !found}' "$ANOM_WORK"
+}
+
+anom_add() { # <project> <rel> <raw> <clamped>
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$ANOM_WORK"
+}
+
 # 新 STALL 通知：只在真正写 STALL 行时调用一次；失败/超时只记日志。
 notify_stall() { # <project> <ticket> <status> <idle> <reason> <hint>
   local project="$1" ticket="$2" status="$3" idle="$4" reason="$5" hint="$6" rc=0
@@ -548,16 +683,21 @@ recover_ticket() { # <project> <pname> <rel> <keep|del> [fallback_status]
 # 主巡检：每张票每轮归入 STALL / DEFER / PAUSED / RECOVERED。返回本轮新告警数。
 scan_once() {
   local workers_ok=1 autos_ok=1 workers_file autos_file obs_file present_file cand_file cool_dir
-  local NOW pname project f rel st age mtime handoff reason want th wtnum note
+  local anom_now_file anom_dir
+  local NOW pname project f rel st age raw_age mtime handoff reason want th wtnum note
   local cproject crel cpname obs ostatus oage oth
   workers_file="$(mktemp "${TMPDIR:-/tmp}/stall-workers.XXXXXX")"
   autos_file="$(mktemp "${TMPDIR:-/tmp}/stall-autos.XXXXXX")"
   obs_file="$(mktemp "${TMPDIR:-/tmp}/stall-obs.XXXXXX")"
   present_file="$(mktemp "${TMPDIR:-/tmp}/stall-present.XXXXXX")"
   cand_file="$(mktemp "${TMPDIR:-/tmp}/stall-cand.XXXXXX")"
+  anom_now_file="$(mktemp "${TMPDIR:-/tmp}/stall-anom-now.XXXXXX")"
   cool_dir="$(dirname "$COOLDOWN_FILE")"
   mkdir -p "$cool_dir" 2>/dev/null || true
   COOL_WORK="$(mktemp "$cool_dir/.stall-cooldown.XXXXXX" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/stall-cooldown.XXXXXX")"
+  anom_dir="$(dirname "$ANOMALIES_FILE")"
+  mkdir -p "$anom_dir" 2>/dev/null || true
+  ANOM_WORK="$(mktemp "$anom_dir/.stall-anomalies.XXXXXX" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/stall-anomalies.XXXXXX")"
   if workers_snapshot >"$workers_file"; then
     workers_ok=1
   else
@@ -571,6 +711,7 @@ scan_once() {
     log_line "WARN automations_unavailable reason=automations list 失败，告警原因不含 automation 状态"
   fi
   cool_load
+  anom_load
   NOW="$(now)"
   NEW_ALERTS=0
 
@@ -584,12 +725,14 @@ scan_once() {
       mtime="$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null || echo "$NOW")"
       case "$mtime" in '' | *[!0-9]*) mtime="$NOW" ;; esac
       age=$(( NOW - mtime ))
-      if [ "$age" -lt 0 ]; then
-        log_line "WARN anomalous_idle project=$pname ticket=$rel raw=${age}s clamped=0s"
-        age=0
-      elif [ "$age" -gt 2592000 ]; then
-        log_line "WARN anomalous_idle project=$pname ticket=$rel raw=${age}s clamped=2592000s"
-        age=2592000
+      if [ "$age" -lt 0 ] || [ "$age" -gt 2592000 ]; then
+        raw_age="$age"
+        if [ "$age" -lt 0 ]; then age=0; else age=2592000; fi
+        printf '%s\t%s\n' "$project" "$rel" >>"$anom_now_file"
+        if ! anom_has "$project" "$rel"; then
+          log_line "WARN anomalous_idle project=$pname ticket=$rel raw=${raw_age}s clamped=${age}s"
+          anom_add "$project" "$rel" "$raw_age" "$age"
+        fi
       fi
       handoff=0
       reason=""
@@ -633,6 +776,12 @@ scan_once() {
     shopt -u nullglob
   done < <(project_list)
 
+  # anomalous_idle 去重：只保留本轮仍异常的票，age 回正常区间或票消失即清该票 episode。
+  if [ "$DRY" -eq 0 ]; then
+    awk -F'\t' 'FILENAME==ARGV[1] {keep[$1"\t"$2]=1; next} keep[$1"\t"$2]' "$anom_now_file" "$ANOM_WORK" >"${ANOM_WORK}.tmp" \
+      && mv "${ANOM_WORK}.tmp" "$ANOM_WORK"
+  fi
+
   # 恢复/清理：alerts 或账本里有记录的票，本轮不在停摆集合里逐个判定。
   if [ "$DRY" -eq 0 ]; then
     {
@@ -673,10 +822,17 @@ scan_once() {
       mv "$COOL_WORK" "$COOLDOWN_FILE" 2>/dev/null || error_line "cooldown_write path=$COOLDOWN_FILE"
     fi
     rm -f "$COOL_WORK"
+    if [ -f "$ANOMALIES_FILE" ] || [ -s "$ANOM_WORK" ]; then
+      if [ ! -f "$ANOMALIES_FILE" ] || ! cmp -s "$ANOM_WORK" "$ANOMALIES_FILE"; then
+        mkdir -p "$(dirname "$ANOMALIES_FILE")" 2>/dev/null || true
+        mv "$ANOM_WORK" "$ANOMALIES_FILE" 2>/dev/null || error_line "anomalies_write path=$ANOMALIES_FILE"
+      fi
+    fi
   else
     rm -f "$COOL_WORK"
   fi
-  rm -f "$workers_file" "$autos_file" "$obs_file" "$present_file" "$cand_file"
+  rm -f "$ANOM_WORK" "${ANOM_WORK}.tmp"
+  rm -f "$workers_file" "$autos_file" "$obs_file" "$present_file" "$cand_file" "$anom_now_file"
   return "$NEW_ALERTS"
 }
 
