@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.3 |
+| 版本 | 1.4 |
 | 生效日期 | 2027-01-01 |
-| 变更说明 | 1.3：stall-watch 单实例守卫硬化（原子接管 / pid 不可读按占锁 / 写锁失败清理）、`anomalous_idle` 每票每 episode 限频（`stall-anomalies.tsv`）、stall-notify 触发前检查 automation enabled |
+| 变更说明 | 1.4：review R1 文件数只数代码文件、默认 `MAX_FILES=3`，QA smoke T0 不变 |
 | 适用范围 | 给配置 agent 的运行时同步、项目登记、automation 创建与自检操作 |
 | 维护者 | 工程负责人 |
 | 相关文档 | [`workflow.md`](./workflow.md)、[`multi-project-setup.md`](./multi-project-setup.md)、[`handoff.md`](./handoff.md) |
@@ -345,6 +345,7 @@ review 门不再对每张票做同一套全量动作：INTAKE 先跑定级脚本
 - **定级命令**：`review-tier.sh classify --ticket <票文件> --repo <项目目录> --base <base> --head <head>`（已有 diff 统计时用 `--numstat <file|->` / `--diff-stat <file|->`；`--json` 输出同一份字段）。输出 `tier=R0|R1|R2` + `reasons=`；脚本不可用、调用失败、结果拿不准一律落到 R2。
 - **`RUNTIME_TOOLS` 部署**：`scripts/review-tier.sh` 由 `sync-runtime.sh` 装到 `~/.orca/bin/review-tier.sh`；只读，不改票面、不跑测试。仓库侧自检 `./scripts/tests/test-review-tier.sh`（R0/R1 边界、敏感面、返工与 `risks`、强制 R2、坏输入 fail-safe、三种输入格式、JSON）。
 - **票面怎么读**：交接块 `- Review: R0|R1|R2` 是这一轮实际用的档位；R0 / R1 评审中途升档写 `R1→R2（原因）`（R0 同理 `R0→R2（原因）`）。没有该行的历史票按 R2 看待——review 之前落地的票没有分级字段。
+- **R1 计数口径与默认阈值**：R1 文件数只数**代码文件**（非测试、非文档、非 fixture、非票面），默认 `MAX_FILES=3`（`MAX_LINES=30` 不变；`--max-files` / `REVIEW_TIER_MAX_FILES` 可覆盖）。文档 / fixture / 票面不计文件数，但文档 / fixture 行数仍计入非测试行数，票面（`.scratch/<slug>/issues/*.md`、`spec.md`）行数不计；`non_test_files=` 输出即计入上限的代码文件数，`--json` 另含 `max_files` / `thresholds`。**QA smoke T0 不变**：`handoff.md` §4.7 的 T0（非测试 ≤30 行 / ≤2 文件）与 `scripts/qa-tier.sh` 不动，`- QA: smoke|full` 仍按 T0 独立判定，**R1 与 QA T0 不再等同**，R1 的 3 代码文件上限不改变 QA 定档。
 - **强制全量与回退**：`REVIEW_TIER_FORCE=R2 review-tier.sh classify …` 或 `--force R2` 直接全量，owner 想关掉轻量档只改这一处（其它 `--force` 值脚本 exit 2 拒绝）。qa 返工票（交接 qa → dev 或上一轮 `changes-requested`）脚本已判 R2，不需要手写。
 - **敏感面清单不复制**：唯一一份在 `scripts/review-tier.sh` 顶部常量 `REVIEW_TIER_SENSITIVE_RULES`（内嵌 Python 读同一份）；文档只指向它，改清单只改脚本。
 

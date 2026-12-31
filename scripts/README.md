@@ -56,7 +56,7 @@ scripts/
 | `scripts/review-gate.sh` | review 置 `review-approved` 前的未 resolve thread 预闸（GitHub/GitLab） | `ticket.sh status --node review --port pass`、review 预检 | 是 | review |
 | `scripts/report-classify.sh` | worker 回报分类（按 body `status:`：done/question/blocked/failed/unknown） | `report-check.sh`、monitor | 是 | dev / report |
 | `scripts/qa-tier.sh` | QA 分档建议（`suggest` T0/T1/full）与预算计时器（`budget`，超时升档） | QA intake/execute phases、QA automation prompt | 是 | QA |
-| `scripts/review-tier.sh` | review 风险定级（`classify`，别名 `suggest`）：票面 + diff 统计 → `R0/R1/R2` 与命中理由；只读，任何不确定一律 R2 | review-butler INTAKE、人工 | 是 | review |
+| `scripts/review-tier.sh` | review 风险定级（`classify`，别名 `suggest`）：票面 + diff 统计 → `R0/R1/R2` 与命中理由；R1 30 行 / 3 个代码文件（文档/fixture/票面不计文件数）；只读，任何不确定一律 R2 | review-butler INTAKE、人工 | 是 | review |
 | `scripts/notify.sh` | 通知标记与只读闸门（manual/failure pending、list/gate/clear/drop） | log/precheck、`scan-claim.sh`、Bot 通知 run prompt | 是 | notify / 通知闸门 |
 | `scripts/model-config.env` | 模型配置单一源（worker/bot/automation 期望模型） | `dispatch-once.sh`、`init-project.sh`、`runtime-health.sh --check` | 是 | 配置单一源 |
 | `scripts/stall-watch.sh` | 停滞巡检只读 watchdog：分状态阈值（600/600/900/600/900，`stall.conf`/env 覆盖）+ 票级 900s 冷却（唯一主人，账本 `stall-cooldown.tsv`）+ `STALL`/`DEFER`/`PAUSED`/`RECOVERED` 状态机 + 单实例守卫（残锁原子接管 / pid 不可读按占锁 rc=2 退出 / 仅无主锁不可建才 fail-open WARN）+ 卫生（idle 钳制、`anomalous_idle` 每票每 episode 限频落 `stall-anomalies.tsv`、注册表校验、自身错误落 `stall.log`）；由 `init-global.sh` 拉起，全局 `watcher 守护` automation 每 3 分钟补起 | launchd/nohup、人工 `--once`；调 `STALL_NOTIFY_CMD` | 是 | stall |
@@ -111,7 +111,7 @@ scripts/
 | `scripts/tests/test-notify.sh` | `notify.sh` 自检：标记写入/去重/failure 优先/原子写/gate 只读/clear/drop | `test-all.sh` / 人工 | 否 | notify |
 | `scripts/tests/test-report-check.sh` | `report-classify.sh` + `report-check.sh` 自检：字段/分类/route/prompt 静态断言 | `test-all.sh` / 人工 | 否 | dev / report |
 | `scripts/tests/test-qa-tier.sh` | `qa-tier.sh` 自检：分档边界/测试文件排除/敏感面/票面 iid/视觉 CI/full/输入格式/budget 日志 | `test-all.sh` / 人工 | 否 | QA |
-| `scripts/tests/test-review-tier.sh` | `review-tier.sh` 自检：R0/R1 边界/敏感面/交接返工与 risks/强制 R2/坏输入 fail-safe/三种输入格式/JSON | `test-all.sh` / 人工 | 否 | review |
+| `scripts/tests/test-review-tier.sh` | `review-tier.sh` 自检：R0/R1 边界（30 行 / 3 个代码文件，文档/fixture/票面不计文件数）/敏感面/交接返工与 risks/强制 R2/坏输入 fail-safe/三种输入格式/JSON | `test-all.sh` / 人工 | 否 | review |
 | `scripts/tests/test-runtime-ops.sh` | runtime 运维自检：health/rollback/sync-runtime 清单/models-check/init watcher | `test-all.sh` / 人工 | 否 | ops |
 | `scripts/tests/test-stall-watch.sh` | `stall-watch.sh` 自检：分状态阈值与 conf/env 优先级、票级冷却、STALL/DEFER/PAUSED/RECOVERED 状态机、升级兼容、只读、notify 一次/超时、隔离、单实例守卫（并发残锁接管/pid 不可读按占锁/无主锁不可建 fail-open/写锁失败清理）、`anomalous_idle` 每票每 episode 限频与重置、卫生（idle 钳制/注册表/错误落日志） | `test-all.sh` / 人工 | 否 | stall |
 | `scripts/tests/test-stall-notify.sh` | `stall-notify.sh` 自检：全局 min_interval 限频、失败日志、缺配置、配置解析、阈值键忽略、enabled 检查（先 show 再 run / disabled skipped / show 失败 skip / 限频不调 show）、state 隔离 | `test-all.sh` / 人工 | 否 | stall |

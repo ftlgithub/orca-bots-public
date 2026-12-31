@@ -18,18 +18,21 @@
 #   ② 命中敏感面（清单见下方 REVIEW_TIER_SENSITIVE_RULES，唯一一份）→ R2
 #   ③ qa 返工票（## 交接 任一相邻节点对 qa → dev，或 **Status:** changes-requested）/
 #     不可判定（截断或重命名的 diff-stat 路径等）→ R2
-#   ④ 非测试可执行改动 0 行（只剩 *.md、测试文件、fixture）→ R0
-#   ⑤ 非测试 ≤ --max-lines 行且 ≤ --max-files 文件、非返工、无敏感面、Worker Report
-#      `risks:` 无自报风险 → R1
+#   ④ 非测试可执行改动 0 行（只剩 *.md、测试文件、fixture、.scratch 票面）→ R0
+#   ⑤ 非测试 ≤ --max-lines 行且代码文件 ≤ --max-files（文档/fixture/票面不计文件数）、
+#      非返工、无敏感面、Worker Report `risks:` 无自报风险 → R1
 #   ⑥ 其余 → R2
 #
 # 票面解析：**Status:**；## 交接 全节的相邻节点对（qa → dev 视为返工）；## Worker Report 的
 #   `risks:`（空 / 无 / none / n/a 视为无自报风险；整行缺失同样视为未自报）。
 #   --ticket 文件不存在 / 缺 **Status:** / 没有 --ticket → R2 并写明理由（不 exit 2）。
 #   测试文件排除口径与 qa-tier.sh 一致；numstat 里 `-` `-` 的二进制行按 0 行计。
+#   票面 .scratch/<slug>/issues/*.md 与 .scratch/<slug>/spec.md 仅计 changed_files，
+#   不计 doc_files / exec_files / non_test_files / non_test_lines；.scratch 下其它路径正常评。
 #   diff-stat 里截断（...）或无法还原全路径的重命名（{old => new}）记不可判定 → R2。
 #
-# 阈值：--max-lines / --max-files 或 REVIEW_TIER_MAX_LINES / REVIEW_TIER_MAX_FILES（默认 30 / 2）。
+# 阈值：--max-lines / --max-files 或 REVIEW_TIER_MAX_LINES / REVIEW_TIER_MAX_FILES（默认 30 / 3；
+#   文件数只数代码文件，文档/fixture/票面不计）。
 # 显式标记：--sensitive 直接升 R2；--sensitive-path <substr>（可重复）命中任一改动路径才升 R2。
 # 退出码：0 完成定级（含 fail-safe R2 与异常兜底 tier=R2）；2 用法错误（未知子命令/参数、坏 --force、坏阈值）。
 # ---
@@ -92,7 +95,7 @@ SENSITIVE_FLAG=0
 SENSITIVE_EXTRA=""
 JSON_OUT=0
 MAX_LINES="${REVIEW_TIER_MAX_LINES:-30}"
-MAX_FILES="${REVIEW_TIER_MAX_FILES:-2}"
+MAX_FILES="${REVIEW_TIER_MAX_FILES:-3}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -219,6 +222,7 @@ def main():
     )
     DOC_RE = re.compile(r"\.(md|mdx)$", re.IGNORECASE)
     FIXTURE_RE = re.compile(r"(^|/)(fixtures?|__fixtures__)/")
+    TICKET_RE = re.compile(r"(^|/)\.scratch/[^/]+/(?:issues/[^/]+\.md|spec\.md)$")
 
 
     def is_test(path):
@@ -414,14 +418,14 @@ def main():
         low = p.lower()
         if is_test(p):
             test_files += 1
-        else:
-            non_test_files += 1
+        elif not TICKET_RE.search(p):
             non_test_lines += adds + dels
             if DOC_RE.search(p):
                 doc_files += 1
             elif not FIXTURE_RE.search(p):
                 exec_files += 1
                 exec_lines += adds + dels
+                non_test_files += 1
         for label, rx in SENSITIVE_RULES:
             if rx.search(low):
                 reason = "sensitive_path(%s:%s)" % (label, p)
