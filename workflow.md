@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.7 |
-| 生效日期 | 2026-12-06（1.7：2026-12-30） |
-| 变更说明 | 1.7：模型矩阵对齐 `scripts/model-config.env` 语义（QA/review/merge 走视觉模型变量，dev/spec/design 走 flash，spec 派生） |
+| 版本 | 1.8 |
+| 生效日期 | 2026-12-06（1.8：2026-12-31） |
+| 变更说明 | 1.8：dev worker agent/model 改为统一优先级（CLI > dev-butler Bot 设置 > `model-config.env` 的 `WORKER_AGENT`/`WORKER_MODEL`），默认引擎 `opencode2` |
 | 适用范围 | 五个常驻流水线 Bot + 三个旁路 Bot（architect / chief / design）在 GitLab 或 GitHub 项目上的协作 |
 | 详细规范 | [`handoff.md`](./handoff.md) —— 本文件是俯瞰图，冲突以 SOP 为准 |
 | 前置设置 | [`bot-creation-checklist.md`](./bot-creation-checklist.md) 第 1 节 |
@@ -43,7 +43,7 @@
 
 > \* 扫描 automation 统一由 `init-project.sh` 以 `--agent opencode2` 创建（当前运行中各项目扫描的 `agentId` 均为 `opencode2`）；本机历史 Bot 定义里 qa-butler / merge-butler 的默认引擎仍是 `opencode`（v1），其余 Bot 为 `opencode2`。新环境按 [`bot-creation-checklist.md`](./bot-creation-checklist.md) 建 Bot 时统一用 `opencode2`。
 >
-> Dev 的 worker 按内联的 Matt implement/tdd 精简纪律实现（`poteto-mode` 已不再强制、可选保留作回滚），模型在派工时显式钉住（`--model` 取 `WORKER_MODEL`，示例 `open-design/deepseek-v4.1-flash`）。dev / spec / design 走 `MODEL_DEEPSEEK_FLASH`（spec 为 `MODEL_SPEC_FLASH` 派生），QA / review / merge 走 `MODEL_HY4_FLASH`（QA 需看图，必须指向支持图像输入的模型变量），architect 走 `open-design/deepseek-v4-pro`（effort high）；chief 不限制（留空）；不再使用 free 模型。选型见 [`bot-model-plan.md`](./bot-model-plan.md) 与 `scripts/model-config.env`。
+> Dev 的 worker 按内联的 Matt implement/tdd 精简纪律实现（`poteto-mode` 已不再强制、可选保留作回滚），agent/model 按统一优先级解析：`--agent`/`--model` 显式覆盖 > dev-butler Bot 设置（`agent` + `launch.model`，只读 `profile-state.db` 的 `botsNewerAgents`，缺失/为空/读取失败静默回退）> `model-config.env` 的 `WORKER_AGENT`（默认 `opencode2`）/ `WORKER_MODEL`；`dispatch-once.sh` 默认读取并在 dry-run/真实派工打印实际取值与来源（公开示例 `opencode2` + `open-design/deepseek-v4.1-flash`）。dev / spec / design 走 `MODEL_DEEPSEEK_FLASH`（spec 为 `MODEL_SPEC_FLASH` 派生），QA / review / merge 走 `MODEL_HY4_FLASH`（QA 需看图，必须指向支持图像输入的模型变量），architect 走 `open-design/deepseek-v4-pro`（effort high）；chief 不限制（留空）；不再使用 free 模型。选型见 [`bot-model-plan.md`](./bot-model-plan.md) 与 `scripts/model-config.env`。
 > `architect-butler`、`design-butler`、`chief-butler` 是**旁路角色**：不进票状态机、不改票的 `Status:`。architect / design 人工按需唤醒，不建项目扫描 automation；chief 只跑全局 automation（每日计划/摘要、停滞观察/告警、watcher 守护）。SPEC 发布后由 spec-butler 出 `架构命中` 信号，owner 决定叫不叫 architect；叫了就先出 `architecture.md` / ADR，再由 spec-butler 拆票。
 
 ---

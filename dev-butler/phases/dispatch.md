@@ -4,7 +4,7 @@
 
 目标：每张就绪票，一个独立 worktree，一个 worker。
 
-> 机械部分优先用一条命令：`scripts/dispatch-once.sh <票号> --repo <项目绝对路径> [--dry-run]`
+> 机械部分优先用一条命令：`scripts/dispatch-once.sh <票号> --repo <项目绝对路径> [--dry-run] [--agent <id>] [--model <id>]`
 > 它做：建 run/task → 建 worktree → 把 prompt 写文件 → 起 worker → 写 `**Worktree:**` → claim → 释放锁 → 记映射。
 > 先 `--dry-run` 看 prompt；失败或需要人工判断（接收检查、owner 确认）时按下面步骤手工做。
 
@@ -17,12 +17,18 @@
    ```
 2. 派 worker：
    ```bash
-   # 受监督 worker：opencode2 不接受启动期选模型，必须换 opencode + --model
-   # 默认模型从模型单一源 ~/.orca/bin/model-config.env 的 WORKER_MODEL 读取（dispatch-once.sh 默认即取自它）
+   # 受监督 worker：opencode2 支持启动期选模型（2026-12-31 复核），不带 --effort
+   # agent / model 各自独立按优先级解析（高 → 低）：
+   #   1. 本次 CLI 显式覆盖：--agent <id> / --model <id>（一次性，不写回配置）
+   #   2. dev-butler Bot 设置：agent + launch.model（只读 Orca profile profile-state.db 的 botsNewerAgents）
+   #   3. model-config.env 回退：WORKER_AGENT（默认 opencode2）/ WORKER_MODEL
+   # 字段缺失/为空/DB 读取失败静默回退下一级；--dry-run 与真实派工都打印：
+   #   worker: agent=<id> (source=<cli|bot|model-config>) model=<id> (source=<cli|bot|model-config>)
    orca orchestration worker-start <task-id> --worktree <selector> \
-     --agent opencode --model <WORKER_MODEL（见 model-config.env）>
+     --agent <AGENT（按上述优先级解析）> --model <MODEL（按上述优先级解析）>
    ```
-   `--agent` 取 `orca agent installed` 里的 id。**不要用 `opencode2` 配 `--model`**：2026-12-13 实测报 `Agent opencode2 does not support launch-time model selection`，任务不会被接管。要指定模型就用 `--agent opencode`，且**必须显式写 `--model`**，默认写 `model-config.env` 的 `WORKER_MODEL`（item 90 模型单一源；改模型只改 `scripts/model-config.env` 并同步部署，不再在本文/脚本里写死；`dispatch-once.sh` 默认读同一源，`--model` 仅作显式一次性覆盖）——撞限额走 `phases/monitor.md` 的建 item 升级，**不静默换模型顶上**。OpenCode 不支持 `--effort`，别带。
+   `--agent` 取 `orca agent installed` 里的 id。`dispatch-once.sh` 按统一优先级解析 agent/model 并传给 `worker-start --agent/--model`（手工派工也按同一优先级取值）。**dev-butler Bot 设置**只读自 Orca profile `profile-state.db` 的 `profile_state_documents`（`domain='botsNewerAgents'`，按 `name='dev-butler'` 取 `agent` 与 `launch.model`）；这是 Orca 内部存储（非稳定 CLI API），只读打开、不写入，字段缺失/为空/读取失败静默回退到下一级，不阻断派工。路径可用 `ORCA_BOT_DB`（显式文件）或 `ORCA_DATA_DIR` / `ORCA_PROFILE` 覆盖。
+   opencode2 支持启动期选模型（2026-12-31 复核），但仍**必须显式写 `--model`**，且不带 `--effort`；回退值来自 `model-config.env` 的 `WORKER_AGENT`（默认 `opencode2`）/ `WORKER_MODEL`（item 90 模型单一源；改模型只改 `scripts/model-config.env` 并同步部署，不在本文/脚本里写死）。`--dry-run` 与真实派工都会输出实际取值与来源 `worker: agent=... (source=...) model=... (source=...)`（来源 `cli` / `bot` / `model-config`），派工前可核对、派工后可审计；撞限额走 `phases/monitor.md` 的建 item 升级，**不静默换模型顶上**。
 3. 记录映射：`ticket → worktree → branch → worker → dispatch-id`
 4. 认领票：`scripts/ticket.sh claim <id> --local .scratch/<slug>/issues`（→ `in-progress`），然后提交推送。
    `dispatch-once.sh` 已把这两步做成自动的（claim 后自己 `add` 本票文件 + commit + push；`--local` 写入口本身不提交），手工派工时才需要自己补提交推送。

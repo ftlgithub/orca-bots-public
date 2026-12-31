@@ -58,7 +58,7 @@ scripts/
 | `scripts/qa-tier.sh` | QA 分档建议（`suggest` T0/T1/full）与预算计时器（`budget`，超时升档） | QA intake/execute phases、QA automation prompt | 是 | QA |
 | `scripts/review-tier.sh` | review 风险定级（`classify`，别名 `suggest`）：票面 + diff 统计 → `R0/R1/R2` 与命中理由；R1 30 行 / 3 个代码文件（文档/fixture/票面不计文件数）；只读，任何不确定一律 R2 | review-butler INTAKE、人工 | 是 | review |
 | `scripts/notify.sh` | 通知标记与只读闸门（manual/failure pending、list/gate/clear/drop） | log/precheck、`scan-claim.sh`、Bot 通知 run prompt | 是 | notify / 通知闸门 |
-| `scripts/model-config.env` | 模型配置单一源（worker/bot/automation 期望模型） | `dispatch-once.sh`、`init-project.sh`、`runtime-health.sh --check` | 是 | 配置单一源 |
+| `scripts/model-config.env` | 模型配置单一源（worker 的 `WORKER_AGENT`/`WORKER_MODEL`、bot/automation 期望模型） | `dispatch-once.sh`、`init-project.sh`、`runtime-health.sh --check` | 是 | 配置单一源 |
 | `scripts/stall-watch.sh` | 停滞巡检只读 watchdog：分状态阈值（600/600/900/600/900，`stall.conf`/env 覆盖）+ 票级 900s 冷却（唯一主人，账本 `stall-cooldown.tsv`）+ `STALL`/`DEFER`/`PAUSED`/`RECOVERED` 状态机 + 单实例守卫（残锁原子接管 / pid 不可读按占锁 rc=2 退出 / 仅无主锁不可建才 fail-open WARN）+ 卫生（idle 钳制、`anomalous_idle` 每票每 episode 限频落 `stall-anomalies.tsv`、注册表校验、自身错误落 `stall.log`）；由 `init-global.sh` 拉起，全局 `watcher 守护` automation 每 3 分钟补起 | launchd/nohup、人工 `--once`；调 `STALL_NOTIFY_CMD` | 是 | stall |
 | `scripts/stall-notify.sh` | 停滞告警通知出口：只有全局 `min_interval` 限频；触发前检查 automation enabled（`orca automations show`：disabled 记 `NOTIFY skipped` exit 0 不 run/不写 last，show 失败或不可解析记 `NOTIFY skip` exit 1 不 run），enabled=true 才调 `orca automations run <id>` 并记日志/last；按票冷却与阈值键归 `stall-watch.sh`（本脚本静默忽略） | `stall-watch.sh`（`STALL_NOTIFY_CMD`） | 是 | stall |
 | `scripts/shadow-watch.sh` | S3 灰度 shadow 采样器：跑门禁 A 追加 `shadow.jsonl` | hourly precheck / 人工 | 是 | shadow / effective |

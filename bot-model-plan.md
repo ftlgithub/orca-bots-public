@@ -2,12 +2,12 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.2 |
-| 生效日期 | 2026-12-30 |
+| 版本 | 1.3 |
+| 生效日期 | 2026-12-31 |
 | 适用范围 | Bot 模型分配方案与选型背景；现行矩阵见 §10，模型单一源为 `scripts/model-config.env` |
 | 维护者 | 工程负责人 |
 
-> 状态：**现行矩阵见 §10（2026-12-30 核对，以 `scripts/model-config.env` 为单一源）**。§0–§8 是 2026-12-12 的选型过程与 Go 配额分析，模型值已过时，保留作背景；§9 是变更记录。**改任何模型后必须同步更新 §10 和 §9。**
+> 状态：**现行矩阵见 §10（2026-12-31 核对，以 `scripts/model-config.env` 为单一源）**。§0–§8 是 2026-12-12 的选型过程与 Go 配额分析，模型值已过时，保留作背景；§9 是变更记录。**改任何模型后必须同步更新 §10 和 §9。**
 > 数据来源：`https://opencode.ai/inference/go/v1/models` 与 `/v1/usage`（本机 key 实测，2026-12-12）、
 > `orca-opencode-usage.json`（12-10 至 12-12 实际用量）、`token-usage.md`（每 Bot 中位 token）。
 > 关联：[`token-usage.md`](./token-usage.md)（成本口径）、[`multi-project-setup.md`](./multi-project-setup.md)（项目登记与扫描 automation）。
@@ -271,8 +271,9 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 | 2026-12-22 | review-butler 会话模型 `open-design/deepseek-v4.1-flash-1214` → `opencode-go/hy4-flash`（owner 确认；与 `REVIEW_BOT_MODEL` 统一，评审不再依赖 1214 checkpoint） |
 | 2026-12-25 | 以 `scripts/model-config.env` 为单一源重写 §10：移除 live 项目快照与 `-eco` / `-1214` 过时口径；明确每项目 5 条扫描 + 全局 4 条 automation、chief 留空不限制、design 纳入 `DESIGN_BOT_MODEL`、free 模型禁用 |
 | 2026-12-30 | 对齐模型配置语义（仅语义，不改公开示例模型 id）：`MODEL_SPEC_FLASH="${MODEL_DEEPSEEK_FLASH}"` 派生；`QA_BOT_MODEL` 改指向支持图像输入的 `${MODEL_HY4_FLASH}`（QA 需看图），`QA_SCAN_MODEL` / `NIGHTLY_SCAN_MODEL` 跟随；保留公开独有变量 `CHIEF_PLAN_MODEL` / `WATCHER_GUARD_MODEL` / `SHADOW_MODEL` / `DESIGN_BOT_MODEL` / `MODEL_DESIGN` |
+| 2026-12-31 | dev worker agent/model 改为统一优先级：`--agent`/`--model` 显式覆盖 > dev-butler Bot 设置（`agent` + `launch.model`，只读 `profile-state.db` 的 `botsNewerAgents`；字段缺失/为空/读取失败静默回退）> `model-config.env` 的 `WORKER_AGENT`（新增，默认 `opencode2`）/ `WORKER_MODEL`；`dispatch-once.sh` 实现并同步文档 |
 
-## 10. 当前模型矩阵与全部落点（2026-12-30 核对，单一源：`scripts/model-config.env`）
+## 10. 当前模型矩阵与全部落点（2026-12-31 核对，单一源：`scripts/model-config.env`）
 
 > 本节是唯一“现行”口径。§0–§8 是历史选型过程，模型值不再回填。**每次调整模型后，必须更新本节与 §9 变更记录。**
 > 模型 id 速查：`open-design/deepseek-v4.1-flash`（默认）/ `open-design/deepseek-v4-pro`（architect，effort high）/ `opencode-go/hy4-flash`（QA / review / merge；QA 需看图，使用支持图像输入的模型变量）；free 模型已禁用。
@@ -294,7 +295,7 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 
 ### 10.2 Worker 与 Automation（模板化，不含 live 项目快照）
 
-**Worker**（dev 派工唯一路径）：`open-design/deepseek-v4.1-flash`。来源 `~/.orca/bin/model-config.env` 的 `WORKER_MODEL`；`dispatch-once.sh` 以 `--agent opencode --model "$WORKER_MODEL"` 启动（V1 agent）。
+**Worker**（dev 派工唯一路径）：默认回退 `model-config.env` 的 `WORKER_AGENT`（默认 `opencode2`）/ `WORKER_MODEL`（公开示例 `open-design/deepseek-v4.1-flash`）。取值优先级（agent / model 各自独立，高 → 低）：`--agent`/`--model` 显式一次性覆盖 > dev-butler Bot 设置（`agent` + `launch.model`，只读 Orca profile `profile-state.db` 的 `botsNewerAgents`；内部存储非稳定 CLI API，字段缺失/为空/读取失败静默回退）> `~/.orca/bin/model-config.env` 的 `WORKER_AGENT` / `WORKER_MODEL`。`dispatch-once.sh` 默认读取并传给 `worker-start --agent/--model`，`--dry-run` 与真实派工均打印 `worker: agent=... (source=...) model=... (source=...)`（来源 `cli` / `bot` / `model-config`）。
 
 **每登记项目 5 条流水线 automation**（`init-project.sh` 创建；`--nightly` 可加夜间回归）：
 
@@ -326,7 +327,7 @@ curl -s https://opencode.ai/inference/go/v1/usage \
 |---|---|---|---|---|
 | 1 | Bot 会话默认 | Orca profile `bots` / `botsNewerAgents`；`orca bot set --bot <name> --model <id> [--effort]` | 见 10.1 | 该 Bot 未来 chat，以及未单独钉模型的 automation |
 | 2 | 单条 automation | `orca automations edit <id> --model <id>`；`runsIn=chat` 不可设 | 见 10.2 | 该定时任务；`chat` 型继承所在 chat |
-| 3 | dev worker | `scripts/model-config.env` 的 `WORKER_MODEL` → 部署 `~/.orca/bin/model-config.env`；`dispatch-once.sh` 默认读取 | `open-design/deepseek-v4.1-flash` | 所有新派 worker |
+| 3 | dev worker | Bot 设置（`agent` + `launch.model`，只读 `profile-state.db` 的 `botsNewerAgents`）> `WORKER_AGENT`/`WORKER_MODEL` 回退（`scripts/model-config.env` → `~/.orca/bin/model-config.env`）；`dispatch-once.sh` 默认读取，`--agent`/`--model` 一次性覆盖 | 见 10.2（公开示例 `opencode2` + `open-design/deepseek-v4.1-flash`） | 所有新派 worker |
 | 4 | 角色单一源 | `scripts/model-config.env` → `./scripts/sync-runtime.sh` → `~/.orca/bin/model-config.env` | 见文件 | `init-project.sh` / `init-global.sh` 默认 + `runtime-health --check` |
 | 5 | 本机 opencode / opencode2 默认模型 | 本机 `~/.config/opencode/opencode.json` / `~/.config-v2/opencode/opencode.json` | 不在仓库内 | 只影响未显式设 launch 的会话；Bot / automation 应显式设模型 |
 | 6 | 本文档 | `bot-model-plan.md` §10 / §9 | — | 人的查阅口径 |

@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 1.4 |
+| 版本 | 1.5 |
 | 生效日期 | 2027-01-01 |
-| 变更说明 | 1.4：review R1 文件数只数代码文件、默认 `MAX_FILES=3`，QA smoke T0 不变 |
+| 变更说明 | 1.5：§5.14 补 `WORKER_AGENT` 与 worker agent/model 优先级（CLI > dev-butler Bot 设置 > `model-config.env`） |
 | 适用范围 | 给配置 agent 的运行时同步、项目登记、automation 创建与自检操作 |
 | 维护者 | 工程负责人 |
 | 相关文档 | [`workflow.md`](./workflow.md)、[`multi-project-setup.md`](./multi-project-setup.md)、[`handoff.md`](./handoff.md) |
@@ -713,7 +713,7 @@ bash "$HOME/.orca/bots/dev-butler/scripts/report-check.sh" <回报 body 文件�
 
 模型只在一处定义：`scripts/model-config.env`（`sync-runtime.sh` 的 `RUNTIME_TOOLS` 部署到 `~/.orca/bin/model-config.env`）：
 - 基础模型：`MODEL_DEEPSEEK_FLASH` / `MODEL_HY4_FLASH` / `MODEL_SPEC_FLASH` / `MODEL_ARCHITECT` / `MODEL_DESIGN`；
-- worker 默认：`WORKER_MODEL`（`dev-butler/scripts/dispatch-once.sh` 默认读它，`--model` 仅显式一次性覆盖；`dev-butler/phases/dispatch.md` 指向本文件）；
+- worker 默认：`WORKER_AGENT`（默认 `opencode2`）/ `WORKER_MODEL`（`dev-butler/phases/dispatch.md` 指向本文件）；取值优先级（agent / model 各自独立，高 → 低）：`--agent`/`--model` 显式一次性覆盖（不写回配置）> dev-butler Bot 设置（`agent` + `launch.model`，只读 Orca profile `profile-state.db` 的 `botsNewerAgents`，字段缺失/为空/读取失败静默回退）> `WORKER_AGENT`/`WORKER_MODEL`。`dev-butler/scripts/dispatch-once.sh` 按该优先级默认读取；DB 路径可用 `ORCA_BOT_DB`（显式文件）或 `ORCA_DATA_DIR` / `ORCA_PROFILE` 覆盖；
 - 各 Bot 期望：`DEV_BOT_MODEL` / `QA_BOT_MODEL` / `REVIEW_BOT_MODEL` / `MERGE_BOT_MODEL` / `SPEC_BOT_MODEL` / `ARCHITECT_BOT_MODEL`+`ARCHITECT_BOT_EFFORT`（`high`）/ `DESIGN_BOT_MODEL` / `CHIEF_BOT_MODEL`（空=不限制）；
 - 各项目 automation 角色：`FRONTIER_SCAN_MODEL` / `REVIEW_SCAN_MODEL` / `QA_SCAN_MODEL` / `MERGE_SCAN_MODEL` / `SPEC_SCAN_MODEL` / `NIGHTLY_SCAN_MODEL`（`init-project.sh` 默认值读这些；`--model`/`INIT_MODEL` 或 `--spec-model`/`INIT_SPEC_MODEL` 可显式覆盖）；
 - 全局 automation 角色：`CHIEF_PLAN_MODEL` / `WATCHER_GUARD_MODEL` / `SHADOW_MODEL`（`init-global.sh` 默认值读这些；`--shadow <slug>` 时用 `SHADOW_MODEL`）。
