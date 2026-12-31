@@ -18,14 +18,14 @@
 - 一个切片做完应当**可演示或可验证**。
 - 每个切片控制在**一个全新上下文窗口**能完成的大小。
 - 先做 prefactor：先让改动变容易，再做容易的改动。
-- 给每个 ticket 标注 **Blocked by**：没有阻塞的可以立即开始。
+- 给每个 ticket 标注 **Blocked by**：没有阻塞的写 `None (can start immediately)`；有阻塞只写票号（多个用半角逗号，如 `01, 02`），标题/原因等说明放正文，不写在同一行（`ticket.sh next` 会把 `；`、`、`、逗号后的文字也当 blocker，导致 `unresolved blocker` 整票不可派）。
 - 宽重构例外：用 **expand → migrate（分批）→ contract** 排序，不要硬塞进垂直切片。
 
 草稿先给用户看，格式：
 
 ```
 1. <标题>
-   Blocked by: <编号/标题，或 None>
+   Blocked by: <票号，多个用半角逗号，如 01, 02；或 None>
    What it delivers: <端到端行为，从用户视角>
 ```
 
@@ -39,7 +39,7 @@
 发布（local `.scratch` 模式）：
 - 按依赖顺序写票：`.scratch/<slug>/issues/01-...md`、`02-...md` …（blocker 先）。
 - 票字段、可选段与模板以 `docs/agents/handoff.md` §2 为准，不在本文件维护第二份。Spec 交接时必须写好这些字段名：`What to build` / `Blocked by` / `Surface` / `Design` / `模块` / `测试 seam` / `Status` / `MR`；`Worktree` 由 dev 派工时补，可选。`测试 seam` 写 1–2 个公共行为边界或 `n/a`（格式/示例见 `docs/agents/handoff.md` §2）。
-- 每票：`Status: ready-for-agent`、`MR:` 留空、`Blocked by` 用文本、验收用 `- [ ]`。
+- 每票：`Status: ready-for-agent`、`MR:` 留空、`Blocked by` 行只写票号（多个用半角逗号，如 `01, 02`）或 `None (can start immediately)`、验收用 `- [ ]`；说明放正文。
 - **状态徽章行（2026-12-15，item 51）**：新建票的 `**Status:**` 上一行必须带徽章行 `> <emoji>`（仅 emoji，不带 status 文字——Status 行本身已写明），emoji 按下表与 Status 一致（徽章行不以 `**Status:**` 开头；ticket.sh 写状态时会同步维护它，但你新建票的第一份必须自带）：
   done 🟢 · ready-for-agent 🔵 · in-progress 🟡 · in-review 🟣 · review-approved ✅ · ready-to-merge 🚀 · changes-requested 🔴 · needs-spec-rework 🟠 · needs-decision ❓ · hold ⏸️ · 其它 ⚪
 - 拆票时若发现**同一文件被本 feature 连续 3 张票修改**，或某文件预计净增 > 150 行，回到 spec 的「架构命中检查」补判一次（这是退化信号，不是新增结构信号）。

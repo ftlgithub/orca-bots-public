@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 2.6 |
-| 生效日期 | 2026-12-12（2.6：2026-12-25） |
+| 版本 | 2.7 |
+| 生效日期 | 2026-12-31 |
 | 适用范围 | 五个常驻流水线 Bot + 三个旁路 Bot（architect / chief / design）在 GitLab 或 GitHub 项目上的协作（`.scratch` 本地票） |
 | 维护者 | 工程负责人 |
 | 变更方式 | 走 PR 修改本文件；流程变更或出现新失败模式时更新 |
@@ -64,7 +64,7 @@ Spec ──写票(ready-for-agent)──> Dev ──开MR(in-review)──> Revi
 
 **What to build:** 端到端行为，从用户视角描述，不写文件路径/代码片段。
 
-**Blocked by:** <依赖的票号/标题>，或「None (can start immediately)」
+**Blocked by:** <依赖的票号>（只写票号，多个用半角逗号：01, 02），或 None (can start immediately)；标题 / 原因 / 括注写正文
 
 **Surface:** ui | backend
 
@@ -85,7 +85,7 @@ Spec ──写票(ready-for-agent)──> Dev ──开MR(in-review)──> Revi
 ```
 
 - 只允许**一个票一个文件**，不要合并。
-- `Blocked by` 用文本引用票号；无原生依赖也不要紧。
+- `Blocked by` **只写票号**（多个用半角逗号，如 `01, 02`；无依赖写 `None (can start immediately)`）；依赖的标题 / 原因 / 括注一律写正文。**存量票**票号后跟说明的仍按首个票号解析，不报错、不因此退票；但解析不到票号（或指向不存在的票）仍按 `unresolved blocker` / 依赖缺失处理。
 - `**Surface:**` 每票必写；`**Design:**` 每票必有（`ui` 填路径，`backend` 填 `n/a`）。
 - `**模块:**` 每票必写：职责改动落在哪个模块；不改模块结构的票（纯文案、纯配置、纯装配）填 `n/a`。dev 按它派工，review 按 diff 反查。
 - `**测试 seam:**` 每票必写：写 1–2 个**公共可观察行为边界**（脚本/CLI/HTTP/页面交互/导出产物），不写私有函数；纯文档/配置/无代码改动的票写 `n/a`。新票由 Spec Bot 在 TICKETS 阶段按 spec 的 `## Test Plan` 填写；已在队列的存量 ready/changes-requested 票不回填，由 `dispatch-once.sh` 按 fallback 预置 1–2 个公共 seam 并在回报 `tdd:` 列出。代码票缺 `**测试 seam:**` → `needs-spec-rework`。
@@ -191,7 +191,7 @@ needs-decision ──裁定+Design齐备──▶ ready-for-agent
 - [ ] 用项目 `GLOSSARY.md` 词汇，遵守 `docs/adr/`
 
 ### 4.2 依赖与顺序
-- [ ] `Blocked by` 指向真实存在的票
+- [ ] `Blocked by` 指向真实存在的票（新票只写票号，说明放正文；存量带说明的票宽容解析）
 - [ ] 无循环依赖
 - [ ] 无阻塞的票明确写「None (can start immediately)」
 - [ ] 宽重构按 expand → migrate（分批）→ contract 拆好
@@ -278,7 +278,7 @@ Review 看到真实 diff 后定档，写进交接块的 `- QA:` 行；QA 只升�
 - [ ] `**模块:**` 存在，且是仓库内可解析路径或 `n/a`（否则 → `needs-spec-rework`）
 - [ ] `**测试 seam:**` 存在：1–2 个公共行为边界或 `n/a`；代码票缺 → `needs-spec-rework`
 - [ ] 若 spec 要求了边界断言，票的验收里有对应测试项（否则 → `needs-spec-rework`）
-- [ ] `Blocked by` 可解析，DAG 无环
+- [ ] `Blocked by` 可解析，DAG 无环（新票只写票号，说明放正文；存量带说明的票宽容解析）
 - [ ] `MR:` 为空或指向本票分支（幂等）
 - [ ] 没有已存在的 active worker / 已开 MR
 - [ ] 目标 repo、base 分支正确
@@ -300,7 +300,7 @@ Review 看到真实 diff 后定档，写进交接块的 `- QA:` 行；QA 只升�
 |---|---|---|
 | 验收标准不可测 | `needs-spec-rework` | Spec 补可观测指标（如 P95 > 99%） |
 | 范围过大 | `needs-spec-rework` | 再拆成垂直切片 |
-| 依赖缺失 | `needs-spec-rework` | 补 `Blocked by` 或补票 |
+| 依赖缺失 | `needs-spec-rework` | 补 `Blocked by`（只写票号，说明写正文）或补票 |
 | 与 spec 冲突 | `needs-spec-rework` | Spec 裁决 |
 | 决策未定 | `needs-decision` | 转人 |
 | 票互相矛盾 | `needs-spec-rework` | 合并或重排 |

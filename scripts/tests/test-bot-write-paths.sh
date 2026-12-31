@@ -359,8 +359,21 @@ file_has "$MON" 'tdd: 未回报' 'monitor 补报固定记 tdd: 未回报'
 file_has "$MON" 'tdd: skipped' 'monitor 异常收口写 tdd: skipped'
 file_has "$MON" '核心字段' 'monitor：Worker Report 只写核心字段（可选 tests + tdd + design-delta）'
 file_has "$MON" '不落票' 'monitor：其余字段不原样落票'
-file_has "$ROOT/handoff.md" '不落票' 'handoff：Worker Report 只留核心字段'
-file_has "$ROOT/docs/agents/handoff.md" '不落票' 'docs/agents/handoff：Worker Report 只留核心字段'
+HANDOFF="$ROOT/handoff.md"
+HANDOFF_DOC="$ROOT/docs/agents/handoff.md"
+BLOCKED_TMPL='**Blocked by:** <依赖的票号>（只写票号，多个用半角逗号：01, 02），或 None (can start immediately)；标题 / 原因 / 括注写正文'
+file_has "$HANDOFF" '不落票' 'handoff：Worker Report 只留核心字段'
+file_has "$HANDOFF_DOC" '不落票' 'docs/agents/handoff：Worker Report 只留核心字段'
+file_has "$HANDOFF" "$BLOCKED_TMPL" 'handoff：Blocked by 模板只写票号'
+file_has "$HANDOFF_DOC" "$BLOCKED_TMPL" 'docs/agents/handoff：Blocked by 模板只写票号'
+file_lacks "$HANDOFF" '票号/标题' 'handoff：去掉 Blocked by「票号/标题」旧文案'
+file_lacks "$HANDOFF_DOC" '票号/标题' 'docs/agents/handoff：去掉 Blocked by「票号/标题」旧文案'
+file_lacks "$HANDOFF" '用文本引用票号' 'handoff：去掉 Blocked by「用文本引用票号」旧文案'
+file_lacks "$HANDOFF_DOC" '用文本引用票号' 'docs/agents/handoff：去掉 Blocked by「用文本引用票号」旧文案'
+file_has "$HANDOFF" '| 版本 | 2.7 |' 'handoff：版本 2.7'
+file_has "$HANDOFF_DOC" '| 版本 | 2.7 |' 'docs/agents/handoff：版本 2.7'
+file_has "$HANDOFF" '| 生效日期 | 2026-12-31 |' 'handoff：生效日期 2026-12-31'
+file_has "$HANDOFF_DOC" '| 生效日期 | 2026-12-31 |' 'docs/agents/handoff：生效日期 2026-12-31'
 DISPATCH="$ROOT/dev-butler/phases/dispatch.md"
 WCONTRACT="$ROOT/dev-butler/refs/worker-contract.md"
 file_has "$DISPATCH" '测试 seam' 'dispatch：worker prompt 必含测试 seam'
