@@ -11,6 +11,8 @@
 #   9 升级兼容：账本缺失但 alerts 已有 key → 补账本不补通知
 #  10 数据卫生：注册表不存在的路径跳过、注册表缺失 ERROR/exit 2、idle 钳制、自身错误落 stall.log
 #  11 扫描 automation 未启用/未找到/列表失败带进 STALL reason；reason 变化替换 alerts key
+#  12 单实例守卫：残锁并发接管/pid 不可读按占锁/无主锁不可建 fail-open/写锁失败清理
+#  13 anomalous_idle 每票每 episode 限频与重置（stall-anomalies.tsv）
 #
 # 用法：./scripts/tests/test-stall-watch.sh
 set -uo pipefail
@@ -90,17 +92,26 @@ echo "call" >>"$STUB_NOTIFY_LOG"
 sleep 5
 exit 0
 SH
-  chmod +x "$B/notify-ok.sh" "$B/notify-fail.sh" "$B/notify-hang.sh"
+  cat >"$B/notify-slow.sh" <<'SH'
+#!/usr/bin/env bash
+echo "call" >>"$STUB_NOTIFY_LOG"
+sleep 0.3
+exit 0
+SH
+  chmod +x "$B/notify-ok.sh" "$B/notify-fail.sh" "$B/notify-hang.sh" "$B/notify-slow.sh"
   export ORCA_CLI="$B/orca" SCAN_CLAIM_DIR="$L" STALL_STATE_DIR="$S" STALL_LOG="$d/stall.log"
   export STALL_ALERTS_FILE="$S/stall-alerts.tsv"
   export STALL_COOLDOWN_FILE="$S/stall-cooldown.tsv"
+  export STALL_ANOMALIES_FILE="$S/stall-anomalies.tsv"
   case "$STALL_STATE_DIR" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_STATE_DIR 不在临时目录：$STALL_STATE_DIR" >&2; exit 2 ;; esac
   case "$STALL_LOG" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_LOG 不在临时目录：$STALL_LOG" >&2; exit 2 ;; esac
   case "$STALL_ALERTS_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_ALERTS_FILE 不在临时目录：$STALL_ALERTS_FILE" >&2; exit 2 ;; esac
   case "$STALL_COOLDOWN_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_COOLDOWN_FILE 不在临时目录：$STALL_COOLDOWN_FILE" >&2; exit 2 ;; esac
+  case "$STALL_ANOMALIES_FILE" in "$WORK"/*) ;; *) echo "测试隔离失败：STALL_ANOMALIES_FILE 不在临时目录：$STALL_ANOMALIES_FILE" >&2; exit 2 ;; esac
   export STUB_NOTIFY_LOG="$d/notify-calls.log"
   export STALL_PROGRESS_SECONDS=60 STALL_REVIEW_SECONDS=60 STALL_QA_SECONDS=60 STALL_DEV_SECONDS=60 STALL_MERGE_SECONDS=60
-  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STUB_AUTOMATIONS_FAIL STUB_AUTOMATIONS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS STALL_CONF STALL_LOCK_DIR
+  unset STUB_ORCA_FAIL STUB_WORKERS_JSON STUB_AUTOMATIONS_FAIL STUB_AUTOMATIONS_JSON STALL_NOTIFY_CMD STALL_NOTIFY_TIMEOUT STALL_NOW STALL_RENOTIFY_SECONDS STALL_CONF STALL_LOCK_DIR STALL_ANOMALIES_FILE
+  export STALL_ANOMALIES_FILE="$S/stall-anomalies.tsv"
   printf '\n--- %s ---\n' "$CASE"
 }
 
@@ -160,6 +171,7 @@ alerts_field() { # <ticket-name> -> first epoch（无则空）
 }
 alerts_has_ticket() { [ -n "$(alerts_field "$1")" ]; }
 stall_count() { local n; n="$(grep -c 'STALL project=' "$STALL_LOG" 2>/dev/null || true)"; printf '%s' "${n:-0}"; }
+anom_warn_count() { local n; n="$(grep -c 'WARN anomalous_idle' "$STALL_LOG" 2>/dev/null || true)"; printf '%s' "${n:-0}"; }
 
 # ---- 单实例守卫（票 05）辅助 ----
 log_lines() { if [ -f "$STALL_LOG" ]; then wc -l <"$STALL_LOG" | tr -d ' '; else printf 0; fi; }
@@ -604,7 +616,7 @@ grep -q 'ERROR registry_missing path=.*bot-projects.md' "$STALL_LOG" 2>/dev/null
   && ok 'stall.log 落了 ERROR registry_missing' || bad 'stall.log 落了 ERROR registry_missing' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
 hasnt 'STALL project=' '注册表缺失时不巡检出 STALL'
 
-section '33. 未来 mtime：按 0 记、不 STALL、WARN anomalous_idle'
+section '33. 未来 mtime：按 0 记、不 STALL、WARN anomalous_idle 每 episode 一次'
 new_case 'age-future'
 ticket 01-a in-progress
 set_mtime "$P/.scratch/demo/issues/01-a.md" $(( $(date +%s) + 3600 ))
@@ -612,14 +624,18 @@ run_once
 hasnt 'STALL project=' '未来 mtime 不 STALL'
 grep -qE 'WARN anomalous_idle project=proj ticket=\.scratch/demo/issues/01-a\.md raw=-[0-9]+s clamped=0s' "$STALL_LOG" 2>/dev/null \
   && ok 'WARN 记 raw 负值与 clamped=0s' || bad 'WARN 记 raw 负值与 clamped=0s' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+run_once
+[ "$(anom_warn_count)" = 1 ] && ok '同一异常 episode 两轮只记 1 行 WARN' || bad '同一异常 episode 两轮只记 1 行 WARN' "实际 $(anom_warn_count) 行"
 
-section '34. mtime=0：钳到 2592000s、仍 STALL、WARN 记原始值'
+section '34. mtime=0：钳到 2592000s、仍 STALL、WARN 记原始值且同 episode 只记一次'
 new_case 'age-clamp-max'
 ticket 01-a in-progress
 run_once
 has 'STALL project=proj ticket=.scratch/demo/issues/01-a.md status=in-progress idle=2592000s' 'STALL 行用钳制后的 idle'
 grep -qE 'WARN anomalous_idle project=proj ticket=\.scratch/demo/issues/01-a\.md raw=[0-9]+s clamped=2592000s' "$STALL_LOG" 2>/dev/null \
   && ok 'WARN 记 raw 与 clamped=2592000s' || bad 'WARN 记 raw 与 clamped=2592000s' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+run_once
+[ "$(anom_warn_count)" = 1 ] && ok '同一异常 episode 两轮只记 1 行 WARN' || bad '同一异常 episode 两轮只记 1 行 WARN' "实际 $(anom_warn_count) 行"
 
 section '35. 不可写 STALL_ALERTS_FILE：stall.log 有 ERROR、--once 退出码非 0'
 new_case 'alerts-unwritable'
@@ -785,16 +801,44 @@ has 'another instance holds' 'stderr 指认持锁'
 hasnt 'STALL project=' '不产出 STALL'
 [ ! -f "$STALL_ALERTS_FILE" ] && ok '--dry-run 不写 alerts' || bad '--dry-run 不写 alerts'
 
-section '45. 锁不可读（PID 解析失败）：fail-open 照常巡检 + WARN lock_unavailable'
-new_case 'single-instance-unreadable'
+section '45. 锁存在但 pid 不可读/半写：有界等待后按占锁退出 rc=2，不写 state、不 notify'
+for variant in empty garbage nopid; do
+  new_case "single-instance-unreadable-$variant"
+  export STALL_NOTIFY_CMD="$B/notify-ok.sh"
+  ticket 01-a in-progress
+  mkdir -p "$S/.stall-watch.lock"
+  case "$variant" in
+    empty) : >"$S/.stall-watch.lock/pid" ;;
+    garbage) printf 'garbage\n' >"$S/.stall-watch.lock/pid" ;;
+    nopid) ;;
+  esac
+  run_once
+  [ "$RC" = 2 ] && ok "${variant}：按占锁退出码 2" || bad "${variant}：按占锁退出码 2" "rc=$RC"
+  has 'another instance holds' "${variant}：stderr 指认占锁"
+  hasnt 'lock_unavailable' "${variant}：不 WARN lock_unavailable"
+  [ ! -f "$STALL_ALERTS_FILE" ] && ok "${variant}：不写 stall-alerts.tsv" || bad "${variant}：不写 stall-alerts.tsv"
+  [ ! -f "$STALL_COOLDOWN_FILE" ] && ok "${variant}：不写 stall-cooldown.tsv" || bad "${variant}：不写 stall-cooldown.tsv"
+  [ ! -f "$STALL_ANOMALIES_FILE" ] && ok "${variant}：不写 stall-anomalies.tsv" || bad "${variant}：不写 stall-anomalies.tsv"
+  [ "$(notify_calls)" = 0 ] && ok "${variant}：不调 notify" || bad "${variant}：不调 notify" "$(cat "$STUB_NOTIFY_LOG" 2>/dev/null)"
+  [ "$(log_lines)" = 0 ] && ok "${variant}：不写 stall.log" || bad "${variant}：不写 stall.log" "$(cat "$STALL_LOG" 2>/dev/null)"
+  hasnt 'STALL project=' "${variant}：不产出 STALL"
+  [ -d "$S/.stall-watch.lock" ] && ok "${variant}：不删别人的锁目录" || bad "${variant}：不删别人的锁目录"
+done
+
+section '45b. 锁目录明确不可建（无主）：WARN lock_unavailable 后继续巡检'
+new_case 'single-instance-lock-uncreatable'
+export STALL_NOTIFY_CMD="$B/notify-ok.sh"
 ticket 01-a in-progress
-mkdir -p "$S/.stall-watch.lock"
-printf 'garbage\n' >"$S/.stall-watch.lock/pid"
+mkdir -p "$WORK/$CASE/ro"
+chmod a-w "$WORK/$CASE/ro"
+export STALL_LOCK_DIR="$WORK/$CASE/ro/lock"
 run_once
-[ "$RC" = 0 ] && ok '锁不可读不挡巡检（rc=0）' || bad '锁不可读不挡巡检（rc=0）' "rc=$RC"
+[ "$RC" = 0 ] && ok '锁不可建不挡巡检（rc=0）' || bad '锁不可建不挡巡检（rc=0）' "rc=$RC"
 grep -q 'WARN lock_unavailable' "$STALL_LOG" 2>/dev/null \
   && ok 'stall.log 记 WARN lock_unavailable' || bad 'stall.log 记 WARN lock_unavailable' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
 [ "$(stall_count)" = 1 ] && ok '照常写 STALL（不静默）' || bad '照常写 STALL（不静默）' "$(stall_count)"
+[ "$(notify_calls)" = 1 ] && ok '照常调 notify 1 次' || bad '照常调 notify 1 次' "$(notify_calls)"
+chmod u+w "$WORK/$CASE/ro"
 
 section '46. STALL_LOCK_DIR 可覆盖：锁落在指定目录、跑完释放'
 new_case 'single-instance-lock-dir'
@@ -826,6 +870,148 @@ done
 kill -TERM "$DPID" 2>/dev/null
 wait "$DPID" 2>/dev/null
 [ ! -d "$S/.stall-watch.lock" ] && ok 'SIGTERM 后释放锁' || bad 'SIGTERM 后释放锁' "$(ls -A "$S/.stall-watch.lock" 2>/dev/null)"
+
+section '48. anomalous_idle 限频：连续两轮同一异常票只 1 行 WARN，每票独立 episode，状态落独立文件'
+new_case 'anomalous-dedupe'
+ticket 01-a in-progress
+ticket 02-b in-progress
+T=4000000
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T + 3600))
+set_mtime "$P/.scratch/demo/issues/02-b.md" 0
+run_at "$T"
+run_at "$T"
+[ "$(anom_warn_count)" = 2 ] && ok '两轮两张异常票共 2 行 WARN（每票每 episode 一行）' || bad '两轮两张异常票共 2 行 WARN' "实际 $(anom_warn_count) 行"
+[ "$(grep -c 'WARN anomalous_idle.*ticket=\.scratch/demo/issues/01-a\.md' "$STALL_LOG" 2>/dev/null || true)" = 1 ] \
+  && ok '01-a 两轮只记 1 行 WARN' || bad '01-a 两轮只记 1 行 WARN'
+[ "$(grep -c 'WARN anomalous_idle.*ticket=\.scratch/demo/issues/02-b\.md' "$STALL_LOG" 2>/dev/null || true)" = 1 ] \
+  && ok '02-b 两轮只记 1 行 WARN' || bad '02-b 两轮只记 1 行 WARN'
+grep -qE 'WARN anomalous_idle project=proj ticket=\.scratch/demo/issues/02-b\.md raw=[0-9]+s clamped=2592000s' "$STALL_LOG" 2>/dev/null \
+  && ok 'WARN 字段仍含 project/ticket/raw/clamped' || bad 'WARN 字段仍含 project/ticket/raw/clamped' "$(grep anomalous_idle "$STALL_LOG" 2>/dev/null | tail -1)"
+[ -f "$STALL_ANOMALIES_FILE" ] && ok '异常 episode 状态写到独立文件' || bad '异常 episode 状态写到独立文件'
+[ "$(awk -F'\t' -v p="$P" -v r=".scratch/demo/issues/02-b.md" '$1==p && $2==r && $3 ~ /^[0-9]+$/ && $4=="2592000" {n++} END{print n+0}' "$STALL_ANOMALIES_FILE" 2>/dev/null)" = 1 ] \
+  && ok '状态文件四列 project<TAB>rel<TAB>raw<TAB>clamped' || bad '状态文件四列 project<TAB>rel<TAB>raw<TAB>clamped' "$(cat "$STALL_ANOMALIES_FILE" 2>/dev/null)"
+grep -q '01-a.md' "$STALL_ANOMALIES_FILE" 2>/dev/null && grep -q '02-b.md' "$STALL_ANOMALIES_FILE" 2>/dev/null \
+  && ok '状态文件含两张异常票' || bad '状态文件含两张异常票' "$(cat "$STALL_ANOMALIES_FILE" 2>/dev/null)"
+
+section '49. anomalous_idle 重置：age 回正常区间后清 episode，再异常重新记一次'
+new_case 'anomalous-reset-normal'
+ticket 01-a in-progress
+T=4100000
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T + 3600))
+run_at "$T"
+[ "$(anom_warn_count)" = 1 ] && ok '首次异常记 1 行 WARN' || bad '首次异常记 1 行 WARN' "$(anom_warn_count)"
+grep -q '01-a.md' "$STALL_ANOMALIES_FILE" 2>/dev/null && ok '首次异常记录状态行' || bad '首次异常记录状态行'
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T - 30))
+run_at "$T"
+grep -q '01-a.md' "$STALL_ANOMALIES_FILE" 2>/dev/null && bad '恢复正常后清异常状态行' || ok '恢复正常后清异常状态行'
+[ "$(anom_warn_count)" = 1 ] && ok '正常轮不记 WARN' || bad '正常轮不记 WARN' "实际 $(anom_warn_count) 行"
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T + 3600))
+run_at "$T"
+[ "$(anom_warn_count)" = 2 ] && ok '再异常重新记 1 行 WARN' || bad '再异常重新记 1 行 WARN' "实际 $(anom_warn_count) 行"
+
+section '50. anomalous_idle 重置：票消失后清 episode，重建再异常重新记一次'
+new_case 'anomalous-reset-gone'
+ticket 01-a in-progress
+T=4200000
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T + 3600))
+run_at "$T"
+[ "$(anom_warn_count)" = 1 ] && ok '首次异常记 1 行 WARN' || bad '首次异常记 1 行 WARN' "$(anom_warn_count)"
+rm -f "$P/.scratch/demo/issues/01-a.md"
+run_at "$T"
+grep -q '01-a.md' "$STALL_ANOMALIES_FILE" 2>/dev/null && bad '票消失后清异常状态行' || ok '票消失后清异常状态行'
+ticket 01-a in-progress
+set_mtime "$P/.scratch/demo/issues/01-a.md" $((T + 3600))
+run_at "$T"
+[ "$(anom_warn_count)" = 2 ] && ok '重建再异常重新记 1 行 WARN' || bad '重建再异常重新记 1 行 WARN' "实际 $(anom_warn_count) 行"
+
+section '51. anomalous_idle 状态文件路径：默认 STATE_DIR，STALL_ANOMALIES_FILE 与 --state-dir 可覆盖'
+new_case 'anomalous-path-default'
+unset STALL_ANOMALIES_FILE
+ticket 01-a in-progress
+set_mtime "$P/.scratch/demo/issues/01-a.md" $(( $(date +%s) + 3600 ))
+run_once
+[ -f "$S/stall-anomalies.tsv" ] && ok '默认写 $STALL_STATE_DIR/stall-anomalies.tsv' || bad '默认写 $STALL_STATE_DIR/stall-anomalies.tsv'
+new_case 'anomalous-path-env'
+export STALL_ANOMALIES_FILE="$S/custom-anom.tsv"
+ticket 01-a in-progress
+set_mtime "$P/.scratch/demo/issues/01-a.md" $(( $(date +%s) + 3600 ))
+run_once
+grep -q '01-a.md' "$STALL_ANOMALIES_FILE" 2>/dev/null && ok '状态写到 STALL_ANOMALIES_FILE' || bad '状态写到 STALL_ANOMALIES_FILE'
+[ ! -f "$S/stall-anomalies.tsv" ] && ok '默认 STATE_DIR 下未写 stall-anomalies.tsv' || bad '默认 STATE_DIR 下未写 stall-anomalies.tsv'
+new_case 'anomalous-path-state-dir'
+unset STALL_ANOMALIES_FILE
+ALT="$WORK/$CASE/altstate"
+mkdir -p "$ALT"
+ticket 01-a in-progress
+set_mtime "$P/.scratch/demo/issues/01-a.md" $(( $(date +%s) + 3600 ))
+OUT="$(bash "$STALL" --once --project "$P" --state-dir "$ALT" 2>&1)"
+RC=$?
+grep -q '01-a.md' "$ALT/stall-anomalies.tsv" 2>/dev/null && ok '--state-dir 改写到 <alt>/stall-anomalies.tsv' || bad '--state-dir 改写到 <alt>/stall-anomalies.tsv'
+[ ! -f "$S/stall-anomalies.tsv" ] && ok '默认 STATE_DIR 未写 stall-anomalies.tsv' || bad '默认 STATE_DIR 未写 stall-anomalies.tsv'
+
+section '52. anomalous_idle 状态写失败：ERROR anomalies_write，--once 退出码非 0'
+new_case 'anomalous-write-fail'
+ticket 01-a in-progress
+mkdir -p "$WORK/$CASE/ro"
+chmod a-w "$WORK/$CASE/ro"
+export STALL_ANOMALIES_FILE="$WORK/$CASE/ro/stall-anomalies.tsv"
+set_mtime "$P/.scratch/demo/issues/01-a.md" $(( $(date +%s) + 3600 ))
+run_once
+[ "$RC" -ne 0 ] && ok '退出码非 0' || bad '退出码非 0' "rc=$RC"
+grep -q 'ERROR anomalies_write' "$STALL_LOG" 2>/dev/null \
+  && ok 'stall.log 有 ERROR anomalies_write' || bad 'stall.log 有 ERROR anomalies_write' "$(tail -2 "$STALL_LOG" 2>/dev/null)"
+chmod u+w "$WORK/$CASE/ro"
+
+section '53. 并发残锁接管：多轮双 --once 只有一个真跑、不互删锁、无 lock_unavailable'
+new_case 'single-instance-stale-concurrent'
+export STALL_NOTIFY_CMD="$B/notify-slow.sh"
+ticket 01-a in-progress
+ROUNDS=10
+ROUND_FAIL=""
+round=1
+while [ "$round" -le "$ROUNDS" ]; do
+  rm -f "$STALL_LOG" "$STALL_ALERTS_FILE" "$STALL_COOLDOWN_FILE" "$STALL_ANOMALIES_FILE" "$STUB_NOTIFY_LOG"
+  rm -rf "$S/.stall-watch.lock" "$S/.stall-watch.lock.takeover"
+  DP="$(dead_pid)"
+  lock_hold "$DP" 0
+  O1="$WORK/$CASE/out1"
+  O2="$WORK/$CASE/out2"
+  bash "$STALL" --once --project "$P" >"$O1" 2>&1 &
+  C1=$!
+  bash "$STALL" --once --project "$P" >"$O2" 2>&1 &
+  C2=$!
+  wait "$C1"
+  R1=$?
+  wait "$C2"
+  R2=$?
+  if ! { { [ "$R1" = 0 ] && [ "$R2" = 2 ]; } || { [ "$R1" = 2 ] && [ "$R2" = 0 ]; }; }; then
+    ROUND_FAIL="$ROUND_FAIL r$round:rc=$R1/$R2"
+  fi
+  [ "$(stall_count)" = 1 ] || ROUND_FAIL="$ROUND_FAIL r$round:stall=$(stall_count)"
+  [ "$(notify_calls)" = 1 ] || ROUND_FAIL="$ROUND_FAIL r$round:notify=$(notify_calls)"
+  if [ "$R1" = 2 ]; then LOSER="$O1"; else LOSER="$O2"; fi
+  grep -q 'another instance holds' "$LOSER" || ROUND_FAIL="$ROUND_FAIL r$round:loser-stderr"
+  grep -q 'lock_unavailable' "$STALL_LOG" 2>/dev/null && ROUND_FAIL="$ROUND_FAIL r$round:lock_unavailable"
+  [ "$(grep -c 'WARN stale_lock' "$STALL_LOG" 2>/dev/null || true)" = 1 ] || ROUND_FAIL="$ROUND_FAIL r$round:stale_warn=$(grep -c 'WARN stale_lock' "$STALL_LOG" 2>/dev/null || true)"
+  [ -e "$S/.stall-watch.lock" ] && ROUND_FAIL="$ROUND_FAIL r$round:lock-left"
+  [ -e "$S/.stall-watch.lock.takeover" ] && ROUND_FAIL="$ROUND_FAIL r$round:takeover-left"
+  if [ -n "$(find "$S" -maxdepth 1 -name '.stall-watch.lock.stale.*' 2>/dev/null)" ]; then
+    ROUND_FAIL="$ROUND_FAIL r$round:stale-dir-left"
+  fi
+  round=$((round + 1))
+done
+[ -z "$ROUND_FAIL" ] && ok "并发残锁接管 $ROUNDS 轮：每轮一个 rc=0、一个 rc=2，STALL/notify 各 1，无 lock_unavailable，锁清理干净" \
+  || bad "并发残锁接管 $ROUNDS 轮" "$ROUND_FAIL"
+
+section '54. lock_take 写 pid/started 失败：清理锁目录、返回失败、不 fail-open'
+new_case 'single-instance-take-write-fail'
+ticket 01-a in-progress
+OUT="$(bash -c 'trap "" XFSZ; ulimit -f 0; exec bash "$1" --once --project "$2"' _ "$STALL" "$P" 2>&1)"
+RC=$?
+[ "$RC" = 2 ] && ok '写锁失败按失败退出 rc=2' || bad '写锁失败按失败退出 rc=2' "rc=$RC"
+hasnt 'lock_unavailable' '不 fail-open（无 WARN lock_unavailable）'
+hasnt 'STALL project=' '不产出 STALL'
+[ ! -e "$S/.stall-watch.lock" ] && ok '写锁失败后清理锁目录' || bad '写锁失败后清理锁目录' "$(ls -A "$S/.stall-watch.lock" 2>/dev/null)"
 
 PROD_VERDICT="$(prod_state_verdict "$PROD_HOME" "$PROD_BEFORE" "$WORK")"
 PROD_RC=$?

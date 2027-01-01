@@ -15,7 +15,7 @@ iso_sha256() {
   fi
 }
 
-# 只覆盖测试可能误写的生产 key state：注册表、scan-locks、ticket-watch 的 pending/stall 状态。
+# 只覆盖测试可能误写的生产 key state：注册表、scan-locks、ticket-watch 的 pending/stall 状态（含 stall-anomalies.tsv）。
 # 不含日志/status.tsv（常驻 watcher 会按正常业务更新，不是测试写入）。
 prod_state_snapshot() {
   local prod_home="${1:-$HOME}" base f
@@ -33,7 +33,7 @@ prod_state_snapshot() {
     while IFS= read -r f; do
       printf '%s %s\n' "${f#$base/}" "$(iso_sha256 "$f")"
     done < <(find "$base/ticket-watch" -maxdepth 2 -type f \
-      \( -name 'pending.tsv' -o -name 'pending-gate.tsv' -o -name 'stall-alerts.tsv' -o -name 'stall-cooldown.tsv' -o -name 'stall-notify.last' \) \
+      \( -name 'pending.tsv' -o -name 'pending-gate.tsv' -o -name 'stall-alerts.tsv' -o -name 'stall-cooldown.tsv' -o -name 'stall-anomalies.tsv' -o -name 'stall-notify.last' \) \
       2>/dev/null | LC_ALL=C sort)
   fi
 }
@@ -46,7 +46,7 @@ prod_state_live_path() { # <相对 <prod_home>/.orca 的路径>
     scan-locks/*) return 0 ;;
     ticket-watch/*)
       case "${1##*/}" in
-        pending.tsv | pending-gate.tsv | stall-alerts.tsv | stall-cooldown.tsv | stall-notify.last) return 0 ;;
+        pending.tsv | pending-gate.tsv | stall-alerts.tsv | stall-cooldown.tsv | stall-anomalies.tsv | stall-notify.last) return 0 ;;
       esac
       ;;
   esac
