@@ -223,7 +223,13 @@ git add -A && git commit -m "demo: close 01" && git push origin main
 ./scripts/ticket.sh next --local .scratch/demo/issues   # 01 已 done，现在轮到 02
 ```
 
-`--demo` 会建一个本地 git 仓库、两张 `ready-for-agent` 示例票（01 可开始、02 被 01 阻塞）、`docs/agents/handoff.md` 和 `scripts/ticket.sh` + `predicates.sh`，再登记为项目 `demo`（`--watcher none` 表示不拉起 watcher）。demo 不依赖 GitLab / GitHub，也不创建真实 MR；`ticket.sh` 的 local 后端在 demo 仓库根目录运行。`--demo <目录>` 需要新目录或空目录（若目录已是本脚本生成的 demo 会跳过生成、不覆盖）。
+`--demo` 会建一个本地 git 仓库、两张 `ready-for-agent` 示例票（01 可开始、02 被 01 阻塞；票面 `**MR:**` 预填 `n/a`）、`docs/agents/handoff.md` 和 `scripts/ticket.sh` + `predicates.sh`，再登记为项目 `demo`（`--watcher none` 表示不拉起 watcher，并写 `autostart=0`）。demo 不依赖 GitLab / GitHub，也不创建真实 MR；`ticket.sh` 的 local 后端在 demo 仓库根目录运行。`--demo <目录>` 需要新目录或空目录（若目录已是本脚本生成的 demo 会跳过生成、不覆盖）。
+
+本地 demo 的自动闭环口径：
+
+- 票面 `**MR:**` 写 `n/a` 或 `local` 且 `origin` 是本机路径时，`review-gate.sh` 严格判定为本地 demo，输出 `result=ok reason=local-no-mr`（rc=0），review/qa 的标准 `ticket.sh status --node <n> --port pass --round <R>` 正常放行；真实项目（托管 remote）即使 `MR: n/a` 仍 rc=2 不放行。
+- merge-butler 走本地闭环：在默认分支 checkout 复核验收框全勾 + 本地复测通过后 `scripts/ticket.sh close <id> --local .scratch/<slug>/issues --body "<证据>"`，跳过 GATE/TEST/MERGE 且不 push MR。
+- `--watcher none` / `--no-watcher` / `--no-start` 在 `~/.orca/ticket-watch/<slug>.conf` 写 `autostart=0`，zshrc 网关与全局 watcher 守护按行精确匹配 `^autostart=0$` 跳过该 conf，不会被自动补起；launchd 模式下 plist 写为禁用自启（`RunAtLoad=false`/`KeepAlive=false`），`--watcher none` 还会移除已有 launchd plist。`--watcher auto` 不带 none/no-start 仍自动补起。`sync-project.sh` 保留该键。
 
 ### 接一个真实项目
 
@@ -234,7 +240,7 @@ git add -A && git commit -m "demo: close 01" && git push origin main
 ./scripts/init-project.sh myslug /abs/path/to/my-project main             # 登记 + 5 条扫描 automation + ticket-watch
 ```
 
-`init-project.sh` 会同步运行工具、把 `docs/agents/handoff.md` 复制进项目、登记到 `~/.orca/bot-projects.md`、安装项目内 `scripts/ticket.sh` + `scripts/predicates.sh`、建 5 条扫描 automation（Frontier / 待评审 / 待验收 / 待合并 / 退回票分诊），并写 watcher 配置。默认分支参数可省略（会从项目 git 推断）。细节见 [`multi-project-setup.md`](./multi-project-setup.md) 与 [`agent-runbook.md`](./agent-runbook.md)。
+`init-project.sh` 会同步运行工具、把 `docs/agents/handoff.md` 复制进项目、登记到 `~/.orca/bot-projects.md`（成功后同步 `orca repo add --path <项目绝对路径>` 登记 Orca repo registry，已存在按 path 跳过，失败只 WARN）、安装项目内 `scripts/ticket.sh` + `scripts/predicates.sh`、建 5 条扫描 automation（Frontier / 待评审 / 待验收 / 待合并 / 退回票分诊），并写 watcher 配置。默认分支参数可省略（会从项目 git 推断）。细节见 [`multi-project-setup.md`](./multi-project-setup.md) 与 [`agent-runbook.md`](./agent-runbook.md)。
 
 ## 日常操作
 
@@ -301,6 +307,7 @@ git add -A && git commit -m "demo: close 01" && git push origin main
 - **票状态只在默认分支 checkout 上改**：precheck 只读本地 `.scratch`，不做 `git pull`；不要在多台机器或 GitLab / GitHub 网页上并行改同一个票的 `**Status:**`。
 - **macOS 限制**：Orca 桌面端仅 macOS；非 macOS 只能跑脚本自测 / demo 生成，不能真实建 Bot 或 automation。
 - **demo 范围**：本地 demo 只验证票状态机与初始化链路，不创建真实 MR/PR / 不调外部后端；真实项目需配置 GitHub 或 GitLab 登录与项目仓库权限。
+- **QA 证据目录**：QA 本地原始证据固定写到 `~/.orca/qa-evidence/<slug>/<ticket-id>/run-<n>/`（机器本地、不入库、不随仓库提交），票面写绝对路径；禁止 `/tmp`、`/private/var/folders`。
 - **可选 / 非默认**：S3 shadow（`init-global.sh --shadow <slug>`）、夜间 QA 回归（`init-project.sh --nightly`）、Slack / 飞书 / 设计技能桥接均为可选；不装也能跑主流程。
 - **已知限制**：`orca bot create --offer` 需要 owner 在 Orca UI 确认；`orca bot list --json` 不回显 Bot 的 model/effort，因此 `runtime-health --check` 对 Bot 模型只能标为不可核（automation 可核）。
 - **共享给别人之前**：先读 [`docs/sharing.md`](./docs/sharing.md)，并在干净用户账号或另一台 Mac 按本 Quickstart 走一遍（记录见 [`docs/onboarding-verification.md`](./docs/onboarding-verification.md)）。

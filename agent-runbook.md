@@ -252,6 +252,7 @@ grep '^default_branch=' ~/.orca/ticket-watch/<slug>.conf
 
 首次运行会按 `templates/bot-projects.md` 创建 `~/.orca/bot-projects.md`。
 缺 `.scratch/` 或 `docs/agents/handoff.md` 会拒绝；还没补齐又必须先登记时，加 `--allow-incomplete`，结果里会保留警告。
+写入 `~/.orca/bot-projects.md` 成功后，`init-project.sh` / `register-project.sh add` 会调用 `orca repo add --path <项目绝对路径>` 登记 Orca repo registry：`orca repo list --json` 里按 path 匹配已存在则跳过；`--dry-run` 打印「会执行 orca repo add --path ...」；orca 不可用或命令失败只 WARN 并给出手动命令，不破坏已有注册表步骤。
 
 脚本会校验：
 
@@ -277,6 +278,7 @@ grep -c "^| $SLUG |" "$HOME/.orca/bot-projects.md"        # 必须是 1
 test -d "$REPO_PATH/.git" && echo "git ok"
 git -C "$REPO_PATH" remote get-url origin
 test -d "$REPO_PATH/.scratch" && echo "scratch ok"
+orca repo list --json | grep -F "$REPO_PATH"              # 已登记 Orca repo（缺失时手工 orca repo add --path "$REPO_PATH"）
 ```
 
 ## 5. 建每项目 automation
@@ -336,7 +338,7 @@ orca automations create --bot review-butler --agent opencode2 --model "$REVIEW_S
 评审 in-review 的票，本 session 最多 2 张：读 MR、留证据、把票置 review-approved 或 changes-requested；每张处理完立即 release，再 claim 下一张；无票就停。"
 ```
 
-> **未 resolve review thread 预闸（item 88）**：review 置 `review-approved` 前必须过 `review-gate.sh`（GitHub `reviewThreads` GraphQL / GitLab discussions，复用 merge-gate 口径；有未 resolve → rc=1 列出 id/路径/摘要；查询失败或无凭据 → rc=3 明确错误码，不静默放行）。`ticket.sh status --node review --port pass` 已内置调用，预闸不过拒绝写票；review-butler 须先处理并 resolve 自己开的 thread，或改 `changes-requested`。
+> **未 resolve review thread 预闸（item 88）**：review 置 `review-approved` 前必须过 `review-gate.sh`（GitHub `reviewThreads` GraphQL / GitLab discussions，复用 merge-gate 口径；有未 resolve → rc=1 列出 id/路径/摘要；查询失败或无凭据 → rc=3 明确错误码，不静默放行）。`ticket.sh status --node review --port pass` 已内置调用，预闸不过拒绝写票；review-butler 须先处理并 resolve 自己开的 thread，或改 `changes-requested`。本地 demo（票面 `**MR:**` 明确 `n/a`/`local` 且 `origin` 是本机路径）严格判定后输出 `result=ok reason=local-no-mr`（rc=0），标准 `status --node review|qa --port pass` 放行；真实项目（托管 remote）即使 `MR: n/a` 仍 rc=2 不放行。
 
 ### 5.2.1 review 风险分级（R0 / R1 / R2，`scripts/review-tier.sh`）
 
@@ -480,11 +482,14 @@ GitHub 看 Actions / 分支保护里的必需检查是否启用（`gh api repos/
 
 定时扫描是兜底；想让「评审完 → 立刻叫 QA」从分钟级压到秒级，由本地监听器负责。`init-project.sh` 默认配置并拉起它（`--watcher auto`：项目在 `~/Documents`、`~/Desktop`、`~/Downloads` 下走 zshrc 网关，否则走 launchd；`--no-watcher` / `--watcher none` 可关闭）。五个常驻流水线 Bot 共用一个 checkout，票状态就在这台机器上被改，所以**文件变更就是事件**，不需要 GitLab / GitHub webhook。
 
+> **`autostart=0`**：`init-project.sh --watcher none` / `--no-watcher` / `--no-start` 会在 `~/.orca/ticket-watch/<slug>.conf` 写 `autostart=0`。zshrc 网关块与全局 `watcher 守护`（`GUARD_PRECHECK` + `WATCHER_GUARD_PROMPT`）都按行精确匹配 `^autostart=0$` 跳过该 conf（注释行/带空格行不误判），不会被自动补起；launchd 模式在 none/no-start 下写禁用自启的 plist（`RunAtLoad=false`/`KeepAlive=false`）且不 bootstrap，`--watcher none` 会移除已有 launchd plist；`--watcher auto` 不带 none/no-start 时仍自动补起。`sync-project.sh`（`init-project --sync`）与 `sync-runtime.sh` 保留该键。
+
 ```bash
 # 1. 写配置（每项目一份；init-project.sh 会自动生成）
 cat > ~/.orca/ticket-watch/acme-api.conf <<'EOF'
 project=/Users/me/work/acme-api
 default_branch=main
+# autostart=0   # 可选：显式 --watcher none / --no-start 写入，watcher 守护与 zshrc 网关跳过
 dev=<dev automation uuid>
 review=<review automation uuid>
 qa=<qa automation uuid>
@@ -685,6 +690,8 @@ fi
 判断标记用 `TERM_PROGRAM=Orca`；`ORCA_AGENT_SESSION_ID` / `ORCA_ENVIRONMENT` 只在 agent 会话里有，普通终端没有。
 
 ### 5.11 QA 分级（T0 smoke / T1 standard / full）与预算计时器（`scripts/qa-tier.sh`，item 93）
+
+> **QA 本地证据目录**：原始证据固定写到 `~/.orca/qa-evidence/<slug>/<ticket-id>/run-<n>/`（机器本地、不入库），票面 `## QA Evidence` 写绝对路径；禁止 `/tmp`、`/private/var/folders`（临时目录会被清理）。
 
 Review 收口时按 `handoff.md` §4.7 定档，写进交接块 `- QA: smoke|full`。T0 只做单点检查（≤15 工具调用、≤5 分钟），T1 是默认的验收矩阵，full（T2）= T1 + 探索性/跨浏览器；`QA: smoke` 但 MR iid `% 10 == 0` 仍走 T1。合并门禁不变：CI 与 head SHA 复测不省。
 

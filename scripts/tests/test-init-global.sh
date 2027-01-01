@@ -335,6 +335,56 @@ run_init --no-start
 cmp -s "$ORCA_TICKET_WATCH_DIR/stall.conf" "$WORK/stall.thresholds.before" && ok '阈值键幂等：一致时不重写' || bad '阈值键幂等：一致时不重写' "$(cat "$ORCA_TICKET_WATCH_DIR/stall.conf")"
 expect_out '已一致，跳过' '阈值键一致时输出「已一致，跳过」'
 
+new_case 'watcher 守护跳过 autostart=0 的 conf'
+python3 - "$STUB_STATE" "$WORK/precheck.cmd" "$WORK/guard.prompt" <<'PY'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+a = next(x for x in state["result"]["automations"] if x["name"] == "watcher 守护 · ticket-watch/stall-watch 自动补起")
+open(sys.argv[2], "w", encoding="utf-8").write(a["precheck"]["command"])
+open(sys.argv[3], "w", encoding="utf-8").write(a["prompt"])
+PY
+grep -q 'autostart=0' "$WORK/precheck.cmd" && ok 'GUARD_PRECHECK 含 autostart=0 跳过判定' || bad 'GUARD_PRECHECK 缺 autostart=0 跳过判定' "$(cat "$WORK/precheck.cmd")"
+grep -q 'autostart=0' "$WORK/guard.prompt" && ok 'WATCHER_GUARD_PROMPT 含 autostart=0 跳过判定' || bad 'WATCHER_GUARD_PROMPT 缺 autostart=0 跳过判定' "$(cat "$WORK/guard.prompt")"
+grep -Fq '^autostart=0$' "$WORK/precheck.cmd" && ok 'GUARD_PRECHECK 按行精确匹配 ^autostart=0$' || bad 'GUARD_PRECHECK 未按行精确匹配' "$(cat "$WORK/precheck.cmd")"
+grep -Fq '^autostart=0$' "$WORK/guard.prompt" && ok 'WATCHER_GUARD_PROMPT 按行精确匹配 ^autostart=0$' || bad 'WATCHER_GUARD_PROMPT 未按行精确匹配' "$(cat "$WORK/guard.prompt")"
+GHOME="$WORK/ghome"
+mkdir -p "$GHOME/.orca/ticket-watch"
+printf 'project=/tmp/x\nautostart=0\n' > "$GHOME/.orca/ticket-watch/off.conf"
+mkdir -p "$WORK/fake-stall"
+printf '#!/usr/bin/env bash\nsleep 20\n' > "$WORK/fake-stall/stall-watch.sh"
+bash "$WORK/fake-stall/stall-watch.sh" &
+FAKE_STALL_PID=$!
+PRECHECK="$(cat "$WORK/precheck.cmd")"
+# precheck 是 /bin/bash -c '<inner>'
+INNER="$(python3 - "$PRECHECK" <<'PY'
+import sys
+s = sys.argv[1]
+# 形如 /bin/bash -c '<inner>'；去掉前缀与外层单引号
+prefix = "/bin/bash -c '"
+if s.startswith(prefix) and s.endswith("'"):
+    print(s[len(prefix):-1])
+else:
+    print(s)
+PY
+)"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 1 ] && ok '仅 autostart=0 conf 时 precheck 不唤醒（rc=1）' || bad 'autostart=0 conf 应被 precheck 跳过' "rc=$RC"
+printf 'project=/tmp/x\n# autostart=0\n' > "$GHOME/.orca/ticket-watch/comment.conf"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && ok '注释行 # autostart=0 不当作关闭（precheck 唤醒 rc=0）' || bad '注释行被误判为 autostart=0' "rc=$RC"
+printf 'project=/tmp/x\nautostart=0 # 行内注释\n' > "$GHOME/.orca/ticket-watch/comment.conf"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && ok '行内注释 autostart=0 # ... 不当作关闭（precheck 唤醒 rc=0）' || bad '行内注释被误判为 autostart=0' "rc=$RC"
+printf 'project=/tmp/x\n autostart=0\n' > "$GHOME/.orca/ticket-watch/comment.conf"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && ok '前导空格行不当作关闭（precheck 唤醒 rc=0）' || bad '前导空格行被误判为 autostart=0' "rc=$RC"
+rm -f "$GHOME/.orca/ticket-watch/comment.conf"
+printf 'project=/tmp/x\n' > "$GHOME/.orca/ticket-watch/on.conf"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && ok '普通 conf 缺进程时 precheck 唤醒（rc=0）' || bad '普通 conf 应唤醒 precheck' "rc=$RC"
+kill "$FAKE_STALL_PID" 2>/dev/null || true
+wait "$FAKE_STALL_PID" 2>/dev/null || true
+
 # ===========================================================================
 section '5. --sync 刷新已有 automation'
 new_case '--sync 更新 prompt/model/precheck'

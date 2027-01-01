@@ -419,6 +419,37 @@ file_lacks "$SPEC" 'status <id> ready-for-agent' 'spec 不再写裸 ready-for-ag
 REVIEW_DONE="$ROOT/review-butler/phases/done.md"
 file_has "$REVIEW_DONE" 'review-gate.sh' 'review：approve 前先跑 review-gate 预闸'
 file_has "$REVIEW_DONE" '未 resolve review thread' 'review：未 resolve thread 须先处理或改 changes-requested'
+MERGE_SCAN="$ROOT/merge-butler/phases/scan.md"
+MERGE_MERGE="$ROOT/merge-butler/phases/merge.md"
+file_has "$MERGE_SCAN" 'MR:' 'merge scan：读票面 MR 行'
+file_has "$MERGE_SCAN" 'n/a' 'merge scan：本地 demo MR 标记含 n/a'
+file_has "$MERGE_SCAN" 'local' 'merge scan：本地 demo MR 标记含 local'
+file_has "$MERGE_SCAN" '本机路径' 'merge scan：origin 本机路径判定'
+file_has "$MERGE_SCAN" '跳过 GATE/TEST/MERGE' 'merge scan：本地 demo 跳过 GATE/TEST/MERGE'
+file_has "$MERGE_SCAN" '默认分支' 'merge scan：本地闭环在默认分支 checkout 复核'
+file_has "$MERGE_SCAN" '验收框' 'merge scan：本地闭环复核验收框'
+file_has "$MERGE_SCAN" 'ticket.sh close <id> --local .scratch/<slug>/issues --body' 'merge scan：本地闭环用 ticket.sh close --local'
+file_has "$MERGE_MERGE" '本地闭环不 push MR' 'merge merge：本地闭环不 push MR'
+QA_EVIDENCE="$ROOT/qa-butler/phases/evidence.md"
+QA_REPORT="$ROOT/qa-butler/phases/report.md"
+file_has "$QA_EVIDENCE" '~/.orca/qa-evidence/<slug>/<ticket-id>/run-<n>/' 'qa evidence：固定本地证据目录'
+file_has "$QA_EVIDENCE" '不入库' 'qa evidence：证据目录不入库'
+file_has "$QA_EVIDENCE" '绝对路径' 'qa evidence：票面写绝对路径'
+file_has "$QA_EVIDENCE" '/tmp' 'qa evidence：禁止 /tmp'
+file_has "$QA_EVIDENCE" '/private/var/folders' 'qa evidence：禁止 /private/var/folders'
+file_has "$QA_REPORT" '~/.orca/qa-evidence/' 'qa report：证据链接使用固定目录'
+file_has "$QA_REPORT" '/private/var/folders' 'qa report：禁止临时目录'
+file_has "$QA" '~/.orca/qa-evidence/' 'qa done：证据绝对路径使用固定目录'
+file_has "$QA" '/tmp' 'qa done：禁止 /tmp'
+file_has "$QA" '/private/var/folders' 'qa done：禁止 /private/var/folders'
+file_has "$ROOT/agent-runbook.md" 'autostart=0' 'runbook：说明 autostart=0'
+file_has "$ROOT/agent-runbook.md" 'orca repo add --path' 'runbook §4：说明 Orca repo 登记'
+file_has "$ROOT/agent-runbook.md" 'local-no-mr' 'runbook：说明本地 demo review-gate 放行'
+file_has "$ROOT/README.md" 'local-no-mr' 'README：说明本地 demo review-gate 放行'
+file_has "$ROOT/README.md" 'autostart=0' 'README：说明 autostart=0'
+file_has "$ROOT/README.md" '~/.orca/qa-evidence/' 'README：记录 QA 证据目录'
+file_has "$ROOT/multi-project-setup.md" 'orca repo add --path' 'multi-project-setup：说明 Orca repo 登记'
+file_has "$ROOT/multi-project-setup.md" 'autostart=0' 'multi-project-setup：说明 autostart=0'
 ARCH="$ROOT/architect-butler/SOUL.md"
 file_has "$ARCH" '流水线故障归因（按需）' 'architect：按需流水线故障归因触发行'
 file_has "$ARCH" '不做定时扫描、不做值班轮询、不因票状态变化自动醒来' 'architect：故障归因不值班/不自动醒来'

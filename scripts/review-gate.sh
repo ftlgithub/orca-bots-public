@@ -13,13 +13,16 @@
 # 输出 key=val：
 #   provider=github|gitlab  mr=<n>  total_threads=<n>  unresolved=<n>  result=pass|block|error
 #   未 resolve 时逐行：thread id=<id> path=<path> outdated=<bool> author=<login> summary=<首条评论摘要>
-# 退出码：0 = 0 unresolved（放行）；1 = 有未 resolve（拦住）；
+# 本地 demo（严格判定）：票面 `**MR:**` 明确写 `n/a` 或 `local`，且项目 origin 是本机路径
+#   （非 http/ssh 托管 remote）→ 无可查 thread，输出 `result=ok reason=local-no-mr`，退出 0。
+#   真实项目（托管 remote）即使 MR: n/a / local 仍按缺 MR 处理，退出 2 不放行。
+# 退出码：0 = 放行（0 unresolved 或本地 demo local-no-mr）；1 = 有未 resolve（拦住）；
 #         2 = 用法/输入错误（缺 MR、不能识别 provider 等）；3 = 查询失败/无凭据（不静默放行，不假装有线程）。
 #
 # 只读：不 resolve thread、不改票、不 merge。
 set -uo pipefail
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; }
 
 TICKET_FILE=""
 REPO=""
@@ -45,16 +48,33 @@ if [ -n "$TICKET_FILE" ]; then
   if [ -z "$REPO" ]; then
     case "$TICKET_FILE" in
       */.scratch/*) REPO="${TICKET_FILE%%/.scratch/*}" ;;
+      .scratch/*) REPO="." ;;
     esac
   fi
+  MR_LINE="$(grep -m1 '^\*\*MR:\*\*' "$TICKET_FILE" 2>/dev/null | sed 's/^\*\*MR:\*\* *//' || true)"
   if [ -z "$MR_ARG" ]; then
-    MR_LINE="$(grep -m1 '^\*\*MR:\*\*' "$TICKET_FILE" 2>/dev/null | sed 's/^\*\*MR:\*\* *//' || true)"
     MR_ARG="$(printf '%s' "$MR_LINE" | grep -oE 'https?://[^ ]+' | head -n 1 || true)"
     if [ -z "$MR_ARG" ]; then
       MR_ARG="$(printf '%s' "$MR_LINE" | sed -n 's/.*\([!#][0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
     fi
   fi
-  [ -n "$MR_ARG" ] || die_usage "no-mr" "票面没有可解析的 **MR:** 行：$TICKET_FILE"
+  if [ -z "$MR_ARG" ]; then
+    MR_MARK="$(printf '%s' "$MR_LINE" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/^`+//; s/`+$//' | tr '[:upper:]' '[:lower:]')"
+    case "$MR_MARK" in
+      n/a | local)
+        if [ -n "$REPO" ] && [ -d "$REPO" ]; then
+          ORIGIN_URL="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
+          case "$ORIGIN_URL" in
+            /* | file:///*)
+              printf 'provider=local\nmr=%s\nresult=ok reason=local-no-mr\n' "$MR_MARK"
+              exit 0
+              ;;
+          esac
+        fi
+        ;;
+    esac
+    die_usage "no-mr" "票面没有可解析的 **MR:** 行：$TICKET_FILE"
+  fi
 fi
 
 [ -n "$MR_ARG" ] || { usage >&2; exit 2; }

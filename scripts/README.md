@@ -54,7 +54,7 @@ scripts/
 | `scripts/chief-precheck.sh` | chief-butler precheck：输入变化/plan 缺失过期才唤醒 | chief automation precheck | 是 | 触发 / precheck |
 | `scripts/ticket-watch.sh` | 事件驱动加速器：监听 `.scratch` 状态变化触发 automation；pending/defer/pending-gate ALERT；票变 `done` 时调 `post-merge-followup.sh` 回流兜底（`notify --trigger watch`）+ 每轮 `retry-pending`，并用 `ticket.sh next --local` 做解阻塞候选扫描（`TICKET_WATCH_DONE_UNBLOCK=0` 关闭） | launchd / zshrc gateway / `init-project.sh` | 是 | 触发；改后需重启常驻 watcher |
 | `scripts/ticket-brief.sh` | review/qa 机械取证（票面/MR/checks/threads/可选复测）+ 首动作自动写锁身份 | review/qa phases | 是 | review / QA |
-| `scripts/review-gate.sh` | review 置 `review-approved` 前的未 resolve thread 预闸（GitHub/GitLab） | `ticket.sh status --node review --port pass`、review 预检 | 是 | review |
+| `scripts/review-gate.sh` | review 置 `review-approved` 前的未 resolve thread 预闸（GitHub/GitLab）；本地 demo（MR n/a/local + origin 本机路径）严格判定输出 `result=ok reason=local-no-mr` | `ticket.sh status --node review --port pass`、review 预检 | 是 | review |
 | `scripts/report-classify.sh` | worker 回报分类（按 body `status:`：done/question/blocked/failed/unknown） | `report-check.sh`、monitor | 是 | dev / report |
 | `scripts/qa-tier.sh` | QA 分档建议（`suggest` T0/T1/full）与预算计时器（`budget`，超时升档） | QA intake/execute phases、QA automation prompt | 是 | QA |
 | `scripts/review-tier.sh` | review 风险定级（`classify`，别名 `suggest`）：票面 + diff 统计 → `R0/R1/R2` 与命中理由；R1 30 行 / 3 个代码文件（文档/fixture/票面不计文件数）；只读，任何不确定一律 R2 | review-butler INTAKE、人工 | 是 | review |
@@ -72,11 +72,11 @@ scripts/
 | `scripts/sync-runtime.sh` | 同步 SOUL/phases/refs/scripts/shared 到 `~/.orca/bots`，按 `RUNTIME_TOOLS` 装 `~/.orca/bin` | 人工、`test-runtime-ops.sh` | 否 | 部署 / setup |
 | `scripts/preflight.sh` | 安装前体检：orca/工具/登录/模型配置/技能/运行时，逐项 PASS/WARN/FAIL 与修复命令 | 人工、`bootstrap.sh` | 否 | 部署 / setup |
 | `scripts/bootstrap.sh` | 一键引导安装（幂等）：preflight → 8 Bot `orca bot create --offer` 引导/等待 → sync-runtime → install-skills → init-global → 收尾自检；`--dry-run`/`--skip-*`/`--no-wait`/`--wait`/`--demo <dir>`/`--with-tests` | 人工（README Quickstart） | 否 | 部署 / setup |
-| `scripts/init-global.sh` | 全局（一次性，幂等）初始化：chief 4 条全局 automation（每日计划/摘要、每 2 小时停滞观察、停滞告警、watcher 守护）+ `stall.conf`（写 UUID 保留 min_interval）+ portfolio 目录 + zombie-reap plist + 拉起 stall-watch；`--dry-run`/`--sync`/`--no-start`/`--shadow <slug>` | 人工、`bootstrap.sh` | 否 | 部署 / setup |
+| `scripts/init-global.sh` | 全局（一次性，幂等）初始化：chief 4 条全局 automation（每日计划/摘要、每 2 小时停滞观察、停滞告警、watcher 守护）+ `stall.conf`（写 UUID 保留 min_interval）+ portfolio 目录 + zombie-reap plist + 拉起 stall-watch；watcher 守护跳过 `autostart=0`；`--dry-run`/`--sync`/`--no-start`/`--shadow <slug>` | 人工、`bootstrap.sh` | 否 | 部署 / setup |
 | `scripts/create-demo-project.sh` | 生成最小本地 demo 项目（git 仓库 + 两张示例票 + handoff/ticket.sh/predicates.sh；无需 GitLab/GitHub） | 人工、`bootstrap.sh --demo` | 否 | 部署 / setup |
-| `scripts/init-project.sh` | 新项目一键初始化：handoff/.scratch → 登记 → 5 条 automation → ticket-watch 配置/常驻；`--sync` 刷新已有项目（覆盖项目脚本、更新 automation、重启 watcher） | 人工、`sync-project.sh` | 否 | 部署 / setup |
+| `scripts/init-project.sh` | 新项目一键初始化：handoff/.scratch → 登记（含 Orca repo add）→ 5 条 automation → ticket-watch 配置/常驻（none/no-start 写 `autostart=0`）；`--sync` 刷新已有项目（覆盖项目脚本、更新 automation、重启 watcher，保留 `autostart=0`） | 人工、`sync-project.sh` | 否 | 部署 / setup |
 | `scripts/sync-project.sh` | 按 slug 查注册表并调用 `init-project.sh <slug> <path> --sync`，刷新已登记项目 | 人工、Bot 运行时 skill `bot-runtime-ops` | 否 | 部署 / setup |
-| `scripts/register-project.sh` | 项目注册表 `~/.orca/bot-projects.md` 增删查校验；装 `ticket.sh`/`predicates.sh` | 人工、`init-project.sh` | 否 | 部署 / setup |
+| `scripts/register-project.sh` | 项目注册表 `~/.orca/bot-projects.md` 增删查校验；装 `ticket.sh`/`predicates.sh`；`add` 成功后登记 Orca repo（`orca repo add --path`） | 人工、`init-project.sh` | 否 | 部署 / setup |
 | `scripts/check-bot-icons.sh` | 校验 `assets/bots/` Bot 图标命名/格式/方形/尺寸 | 人工 / 资产维护 | 否 | 工具 |
 | `scripts/install-skills.sh` | 把仓库 `shared/skills/` 的 `grilling`/`to-spec`/`to-tickets` 安装到 `~/.agents/skills/`（`--check`/`--dry-run`/`--force`） | 人工、`bootstrap.sh`、升级后 | 否 | 部署 / setup |
 | `scripts/scan-compare.sh` | 双源比对 grep(.scratch) vs board CLI 的票状态；切扫描前评估。`--board-cli`/`BOARD_CLI` 优先；否则按插件 slug（`--plugin-slug` / `BOARD_PLUGIN_SLUG`，默认 `acme-plugin`）查 `REGISTRY`（`--registry` / `BOARD_REGISTRY`，默认 `~/.orca/bot-projects.md`）定位 `<plugin-repo>/cli/board.ts` | 人工 / shadow 评估 | 否 | 工具 / effective |

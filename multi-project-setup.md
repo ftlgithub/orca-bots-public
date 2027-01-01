@@ -45,6 +45,10 @@
 缺 `.scratch/` 或 `docs/agents/handoff.md` 会拒绝写入；项目还没补齐时加 `--allow-incomplete`，只警告并写入。
 项目缺 `scripts/ticket.sh` 时，`add` 会自动从本仓库内置的 `scripts/ticket.sh` 复制并 `chmod +x`（找不到时退回 `../pstack-opencode/scripts/ticket.sh`）；可用 `ORCA_TICKET_SH=<path>` 指定别的源。`check` 会校验可执行位。
 
+写入 `~/.orca/bot-projects.md` 成功后，`init-project.sh` / `register-project.sh add` 还会调用 `orca repo add --path <项目绝对路径>` 登记 Orca repo registry（`orca repo list --json` 按 path 匹配，已存在则跳过；`--dry-run` 打印「会执行 orca repo add --path ...」；orca 不可用或命令失败只给 WARN 与手动命令，不破坏已有注册表步骤）。验收时可用 `orca repo list --json` 确认项目已登记（避免首轮派工报 `No project matches`）。
+
+`init-project.sh` 的 `--watcher none` / `--no-watcher` / `--no-start` 会在 `~/.orca/ticket-watch/<slug>.conf` 写 `autostart=0`：zshrc 网关与全局 `watcher 守护` 都会跳过该 conf，不会自动补起 watcher；`--watcher auto`（未带 none/no-start）仍按默认自动补起；`sync-project.sh` 刷新项目时保留该键，不丢 `autostart=0`。
+
 只校验，不写：
 
 ```bash
@@ -188,6 +192,7 @@ orca automations show <id> --json | jq -r '.result.automation.precheck.command'
 | `~/.orca/ticket-watch/*.conf`、`stall.conf` | 绑定本机 automation UUID 与项目绝对路径 |
 | `~/.orca/bin/` | 由 `sync-runtime.sh` 重建，不整目录拷贝 |
 | `~/.orca/scan-locks/`、`~/.orca/portfolio/` | 机器本地锁 / chief 运行状态，拷过去会串台 |
+| `~/.orca/qa-evidence/` | QA 原始证据（`~/.orca/qa-evidence/<slug>/<ticket-id>/run-<n>/`），机器本地，不入库（票面引用绝对路径） |
 
 ### 6.6 一个项目同一时间只让一台机器跑扫描 / watcher
 
