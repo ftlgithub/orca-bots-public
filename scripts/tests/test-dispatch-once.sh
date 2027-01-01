@@ -115,8 +115,11 @@ T
   git -C "$P" add -A; git -C "$P" commit -qm fixture
   export STUB_LOG STUB_WT STUB_WORKERS='[]' ORCA_CLI="$BIN/orca" SCAN_CLAIM="$BIN/scan-claim.sh" \
     BOT_PROJECTS="$d/registry.md" HOME="$d/home" DEV_MAX_WORKERS=2
+  # 默认不读本机真实 profile-state.db：每个用例显式指向不存在的临时路径，并按需覆盖。
+  export ORCA_BOT_DB="$d/no-such-bot-db.sqlite"
   unset PORTFOLIO_PLAN PORTFOLIO_OVERRIDE PORTFOLIO_DIR PLAN_GATE_NOW MODEL_CONFIG
-  unset STUB_RELEASE_FAIL STUB_ROUND STUB_WORKERS_RAW PLAN_GATE_BIN
+  unset STUB_RELEASE_FAIL STUB_ROUND STUB_WORKERS_RAW PLAN_GATE_BIN NOTIFY_BIN
+  unset ORCA_DATA_DIR ORCA_PROFILE XDG_CONFIG_HOME APPDATA
   OUT=""
   printf '\n--- %s ---\n' "$CASE"
 }
@@ -127,6 +130,28 @@ hasnt() { case "$OUT" in *"$1"*) bad "$2（不该出现：$1）" ;; *) ok "$2" ;
 logged() { grep -qF -- "$1" "$STUB_LOG" && ok "$2" || bad "$2（日志没有：$1）"; }
 not_logged() { grep -qF -- "$1" "$STUB_LOG" && bad "$2（不该调用：$1）" || ok "$2"; }
 expect_rc() { [ "$RC" = "$1" ] && ok "$2（rc=${RC}）" || bad "$2（期望 $1，实际 ${RC}）"; }
+
+# 临时 sqlite 夹具：建 profile_state_documents(domain, payload) 并写入一条 domain 记录。
+make_bot_db() { # <db-path> <payload> [domain]
+  local db="$1" payload="$2" domain="${3:-botsNewerAgents}"
+  mkdir -p "$(dirname "$db")"
+  python3 - "$db" "$payload" "$domain" <<'PY'
+import sqlite3, sys
+db, payload, domain = sys.argv[1], sys.argv[2], sys.argv[3]
+con = sqlite3.connect(db)
+con.execute("CREATE TABLE profile_state_documents (domain TEXT NOT NULL, payload TEXT, PRIMARY KEY (domain))")
+con.execute("INSERT INTO profile_state_documents (domain, payload) VALUES (?, ?)", (domain, payload))
+con.commit()
+con.close()
+PY
+}
+sha256_of() { shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
+assert_fallback() { # <label>：无 bot 设置时静默回退默认 model-config
+  expect_rc 0 "$1：退出 0"
+  has "worker: agent=opencode2 (source=model-config) model=$MODEL_FROM_SOURCE (source=model-config)" "$1：静默回退 model-config"
+  hasnt 'Traceback' "$1：不打印 Python 错误"
+  hasnt 'error:' "$1：不打印错误"
+}
 
 printf 'dispatch-once.sh 自检\n'
 
@@ -188,7 +213,7 @@ logged '--branch feat/01-demo' '分支正确'
 logged '--base-branch main' 'base 正确'
 logged 'orca orchestration worker-start --task task_test' 'worker 挂到 task'
 logged "path:$STUB_WT" 'worker worktree 指向新建目录'
-logged '--agent opencode' 'agent 正确'
+logged '--agent opencode2' 'agent 正确'
 MODEL_FROM_SOURCE="$(. "$ROOT/scripts/model-config.env"; printf '%s' "$WORKER_MODEL")"
 logged "--model $MODEL_FROM_SOURCE" '默认模型来自单一源 model-config.env（WORKER_MODEL）'
 logged 'ticket claim 01' 'claim 票'
@@ -233,7 +258,7 @@ PY
 export MODEL_CONFIG="$WORK/$CASE/model-config.env"
 run_all demo/01 --repo "$P" --dry-run
 expect_rc 0 '自定义单一源 dry-run 退出 0'
-has '--agent opencode --model opencode-go/custom-worker-source' '改单一源 WORKER_MODEL 后 dispatch-once 默认模型随之变化'
+has '--agent opencode2 --model opencode-go/custom-worker-source' '改单一源 WORKER_MODEL 后 dispatch-once 默认模型随之变化'
 unset MODEL_CONFIG
 
 section '3. 幂等：有 MR 就跳过'
@@ -421,6 +446,317 @@ has '找不到 plan-gate.sh' '提示脚本缺失'
 has 'fail-open' '标注 fail-open'
 logged 'worktree create' '脚本缺失仍建 worktree'
 unset PLAN_GATE_BIN
+
+section '8. worker agent/model 优先级与 Bot 设置只读读取'
+
+new_case 'default-source'
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 '无 DB dry-run 退出 0'
+MODEL_FROM_SOURCE="$(. "$ROOT/scripts/model-config.env"; printf '%s' "$WORKER_MODEL")"
+has "worker: agent=opencode2 (source=model-config) model=$MODEL_FROM_SOURCE (source=model-config)" '无 DB 时打印 model-config 来源'
+has "--agent opencode2 --model $MODEL_FROM_SOURCE" 'dry-run worker-start 使用解析后的 agent/model'
+OUT="$(bash "$SCRIPT" --help 2>&1)"; RC=$?
+has '[--agent <id>] [--model <id>]' '--help 用法含 --agent/--model'
+
+new_case 'bot-settings-dry-run'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"pi","launch":{"model":"open-design/x"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'DB bot 设置 dry-run 退出 0'
+has 'worker: agent=pi (source=bot) model=open-design/x (source=bot)' 'dry-run 打印 bot 来源'
+has '--agent pi --model open-design/x' 'dry-run worker-start 用 bot agent/model'
+
+new_case 'bot-settings-real'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"pi","launch":{"model":"open-design/x"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P"
+expect_rc 0 'DB bot 设置真实派工退出 0'
+has 'worker: agent=pi (source=bot) model=open-design/x (source=bot)' '真实派工打印 bot 来源'
+logged '--agent pi --model open-design/x' '真实 worker-start 用 bot agent/model'
+has '✓ dispatched' '真实路径 ✓ dispatched 不变'
+MAP="$HOME/.orca/runtime/$(basename "$P")/dispatch.tsv"
+[ -f "$MAP" ] && grep -q 'ctx_test' "$MAP" && ok '映射仍落盘' || bad '映射仍落盘'
+
+new_case 'cli-override'
+cp "$ROOT/scripts/model-config.env" "$WORK/$CASE/model-config.env"
+python3 - "$WORK/$CASE/model-config.env" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('WORKER_AGENT=opencode2', 'WORKER_AGENT=env-agent')
+s = s.replace('WORKER_MODEL="${MODEL_DEEPSEEK_FLASH}"', 'WORKER_MODEL=env/model')
+open(p, "w", encoding="utf-8").write(s)
+PY
+export MODEL_CONFIG="$WORK/$CASE/model-config.env"
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"bot-agent","launch":{"model":"bot/model"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+DB_BEFORE="$(sha256_of "$ORCA_BOT_DB")"; CFG_BEFORE="$(sha256_of "$MODEL_CONFIG")"
+run_all demo/01 --repo "$P" --dry-run --agent cli-agent --model cli/model
+expect_rc 0 'CLI 覆盖 dry-run 退出 0'
+has 'worker: agent=cli-agent (source=cli) model=cli/model (source=cli)' 'CLI 覆盖两者且来源 cli'
+has '--agent cli-agent --model cli/model' 'CLI 覆盖进入 dry-run worker-start'
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 '第二次无覆盖 dry-run 退出 0'
+has 'worker: agent=bot-agent (source=bot) model=bot/model (source=bot)' 'CLI 覆盖仅影响当次，下一次回到 bot'
+unset ORCA_BOT_DB
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 '无 DB 回退 env dry-run 退出 0'
+has 'worker: agent=env-agent (source=model-config) model=env/model (source=model-config)' '无 DB 时回退 model-config 自定义值'
+[ "$(sha256_of "$WORK/$CASE/db/profile-state.db")" = "$DB_BEFORE" ] && ok 'CLI 覆盖与派工不改 DB' || bad 'CLI 覆盖与派工不改 DB'
+[ "$(sha256_of "$MODEL_CONFIG")" = "$CFG_BEFORE" ] && ok 'CLI 覆盖不写回 model-config.env' || bad 'CLI 覆盖不写回 model-config.env'
+
+new_case 'cli-agent-missing'
+run_all demo/01 --repo "$P" --dry-run --agent
+expect_rc 2 '--agent 缺值 exit 2'
+new_case 'cli-agent-empty'
+run_all demo/01 --repo "$P" --dry-run --agent ""
+expect_rc 2 '--agent 空值 exit 2'
+new_case 'cli-model-missing'
+run_all demo/01 --repo "$P" --dry-run --model
+expect_rc 2 '--model 缺值 exit 2'
+new_case 'cli-model-empty'
+run_all demo/01 --repo "$P" --dry-run --model ""
+expect_rc 2 '--model 空值 exit 2'
+
+new_case 'cli-override-real'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"bot-agent","launch":{"model":"bot/model"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --agent cli-agent --model cli/model
+expect_rc 0 '真实派工 CLI 覆盖退出 0'
+has 'worker: agent=cli-agent (source=cli) model=cli/model (source=cli)' '真实派工打印 cli 来源'
+logged '--agent cli-agent --model cli/model' '真实 worker-start 用 CLI 覆盖'
+sed -e 's/01: 演示票/02: 演示票/' -e 's/^\*\*Status:\*\*.*/**Status:** ready-for-agent/' \
+  -e '/^\*\*Worktree:\*\*/d' "$P/.scratch/demo/issues/01-demo.md" >"$P/.scratch/demo/issues/02-demo.md"
+git -C "$P" add -A; git -C "$P" commit -qm fixture-02
+run_all demo/02 --repo "$P" --dry-run
+expect_rc 0 '下一次无覆盖 dry-run 退出 0'
+has 'worker: agent=bot-agent (source=bot) model=bot/model (source=bot)' '真实 CLI 覆盖仅影响当次，下一次回到 bot'
+
+new_case 'model-config-custom'
+cp "$ROOT/scripts/model-config.env" "$WORK/$CASE/model-config.env"
+python3 - "$WORK/$CASE/model-config.env" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+s = s.replace('WORKER_AGENT=opencode2', 'WORKER_AGENT=pi')
+s = s.replace('WORKER_MODEL="${MODEL_DEEPSEEK_FLASH}"', 'WORKER_MODEL=custom/model')
+open(p, "w", encoding="utf-8").write(s)
+PY
+export MODEL_CONFIG="$WORK/$CASE/model-config.env"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 '自定义 model-config 无 DB dry-run 退出 0'
+has 'worker: agent=pi (source=model-config) model=custom/model (source=model-config)' '自定义 WORKER_AGENT/WORKER_MODEL 回退'
+unset MODEL_CONFIG
+
+new_case 'worker-agent-missing-default'
+cp "$ROOT/scripts/model-config.env" "$WORK/$CASE/model-config.env"
+python3 - "$WORK/$CASE/model-config.env" <<'PY'
+import sys
+p = sys.argv[1]
+lines = [l for l in open(p, encoding="utf-8") if not l.startswith("WORKER_AGENT=")]
+open(p, "w", encoding="utf-8").writelines(lines)
+PY
+export MODEL_CONFIG="$WORK/$CASE/model-config.env"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'WORKER_AGENT 缺省 dry-run 退出 0'
+has "worker: agent=opencode2 (source=model-config) model=$MODEL_FROM_SOURCE (source=model-config)" 'WORKER_AGENT 缺省回退 opencode2'
+unset MODEL_CONFIG
+
+new_case 'worker-agent-empty-default'
+cp "$ROOT/scripts/model-config.env" "$WORK/$CASE/model-config.env"
+python3 - "$WORK/$CASE/model-config.env" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read().replace('WORKER_AGENT=opencode2', 'WORKER_AGENT=')
+open(p, "w", encoding="utf-8").write(s)
+PY
+export MODEL_CONFIG="$WORK/$CASE/model-config.env"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'WORKER_AGENT 为空 dry-run 退出 0'
+has "worker: agent=opencode2 (source=model-config) model=$MODEL_FROM_SOURCE (source=model-config)" 'WORKER_AGENT 为空回退 opencode2'
+unset MODEL_CONFIG
+
+new_case 'bot-agent-only-empty-model'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"pi","launch":{"model":""}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'DB 只有 agent dry-run 退出 0'
+has "worker: agent=pi (source=bot) model=$MODEL_FROM_SOURCE (source=model-config)" 'DB 只有 agent：agent 用 bot，model 独立回退'
+
+new_case 'bot-agent-only-missing-model'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"pi"}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'DB 缺 launch.model dry-run 退出 0'
+has "worker: agent=pi (source=bot) model=$MODEL_FROM_SOURCE (source=model-config)" 'DB 缺 launch.model：model 独立回退'
+
+new_case 'bot-model-only-missing-agent'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","launch":{"model":"open-design/x"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'DB 只有 launch.model dry-run 退出 0'
+has "worker: agent=opencode2 (source=model-config) model=open-design/x (source=bot)" 'DB 只有 launch.model：agent 独立回退，model 用 bot'
+
+new_case 'bot-model-only-empty-agent'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"  ","launch":{"model":"open-design/x"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'DB agent 空白 dry-run 退出 0'
+has "worker: agent=opencode2 (source=model-config) model=open-design/x (source=bot)" 'DB agent 空白：agent 回退，model 用 bot'
+
+new_case 'bot-empty-fields'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"  ","launch":{"model":"   "}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback 'DB 空字段'
+
+new_case 'bot-wrong-types'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":123,"launch":{"model":["x"]}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback 'DB 字段类型不对'
+
+new_case 'bot-no-dev-butler'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"other","agent":"pi","launch":{"model":"open-design/x"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback 'DB 无 dev-butler'
+
+new_case 'bot-old-domain-ignored'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"old-agent","launch":{"model":"old/model"}}]' bots
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback '不读旧 bots domain'
+
+new_case 'db-empty-file'
+mkdir -p "$WORK/$CASE/db"; : >"$WORK/$CASE/db/profile-state.db"
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback '空文件 DB'
+
+new_case 'db-non-sqlite'
+mkdir -p "$WORK/$CASE/db"; printf 'not a sqlite database\n' >"$WORK/$CASE/db/profile-state.db"
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback '非 sqlite DB'
+
+new_case 'db-missing-table'
+mkdir -p "$WORK/$CASE/db"
+python3 - "$WORK/$CASE/db/profile-state.db" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("CREATE TABLE unrelated (x TEXT)")
+con.commit(); con.close()
+PY
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback '缺表 DB'
+
+new_case 'db-missing-domain'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"pi","launch":{"model":"open-design/x"}}]' otherDomain
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback '缺 domain DB'
+
+new_case 'db-bad-json'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '{not json'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback '坏 JSON payload'
+
+new_case 'db-unreadable'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"pi","launch":{"model":"open-design/x"}}]'
+chmod 000 "$WORK/$CASE/db/profile-state.db"
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+run_all demo/01 --repo "$P" --dry-run
+assert_fallback 'DB 不可读'
+
+new_case 'python3-fails'
+make_bot_db "$WORK/$CASE/db/profile-state.db" '[{"name":"dev-butler","agent":"pi","launch":{"model":"open-design/x"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/db/profile-state.db"
+export NOTIFY_BIN="$WORK/$CASE/no-such-notify.sh"
+mkdir -p "$WORK/$CASE/fakebin"
+export FAKE_PY_REAL="$(command -v python3)"
+export FAKE_PY_TARGET="$WORK/$CASE/db/profile-state.db"
+cat >"$WORK/$CASE/fakebin/python3" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-" ] && [ "${2:-}" = "${FAKE_PY_TARGET:-}" ]; then
+  echo "FAKE_PYTHON_BOOM" >&2
+  exit 1
+fi
+exec "$FAKE_PY_REAL" "$@"
+SH
+chmod +x "$WORK/$CASE/fakebin/python3"
+OLD_PATH="$PATH"; export PATH="$WORK/$CASE/fakebin:$PATH"
+run_all demo/01 --repo "$P" --dry-run
+PATH="$OLD_PATH"; export PATH
+unset FAKE_PY_REAL FAKE_PY_TARGET
+assert_fallback 'python3 失败'
+hasnt 'FAKE_PYTHON_BOOM' 'python3 失败不打印 stderr'
+
+new_case 'readonly-db'
+DB="$WORK/$CASE/dbdir/profile-state.db"
+make_bot_db "$DB" '[{"name":"dev-butler","agent":"pi","launch":{"model":"open-design/x"}}]'
+export ORCA_BOT_DB="$DB"
+DB_BEFORE="$(sha256_of "$DB")"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 '只读 dry-run 退出 0'
+has 'worker: agent=pi (source=bot) model=open-design/x (source=bot)' '只读 dry-run 读到 bot 设置'
+run_all demo/01 --repo "$P"
+expect_rc 0 '只读真实派工退出 0'
+has 'worker: agent=pi (source=bot) model=open-design/x (source=bot)' '只读真实派工读到 bot 设置'
+[ "$(sha256_of "$DB")" = "$DB_BEFORE" ] && ok 'DB sha256 不变' || bad 'DB sha256 不变'
+EXTRA="$(ls -A "$(dirname "$DB")" | grep -v '^profile-state\.db$' || true)"
+[ -z "$EXTRA" ] && ok 'DB 目录无新增 -wal/-shm/-journal 等文件' || bad "DB 目录有新增文件：$EXTRA"
+
+new_case 'auto-home-macos'
+make_bot_db "$HOME/Library/Application Support/orca/profiles/local-default/profile-state.db" \
+  '[{"name":"dev-butler","agent":"home-agent","launch":{"model":"home/model"}}]'
+unset ORCA_BOT_DB
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 '临时 HOME macOS 自动路径 dry-run 退出 0'
+has 'worker: agent=home-agent (source=bot) model=home/model (source=bot)' '自动定位 HOME macOS profile-state.db'
+
+new_case 'auto-profile'
+BASE="$HOME/Library/Application Support/orca/profiles"
+make_bot_db "$BASE/local-default/profile-state.db" '[{"name":"dev-butler","agent":"default-agent","launch":{"model":"default/model"}}]'
+make_bot_db "$BASE/work/profile-state.db" '[{"name":"dev-butler","agent":"work-agent","launch":{"model":"work/model"}}]'
+unset ORCA_BOT_DB
+export ORCA_PROFILE=work
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'ORCA_PROFILE 自动路径 dry-run 退出 0'
+has 'worker: agent=work-agent (source=bot) model=work/model (source=bot)' 'ORCA_PROFILE 读对应 profile DB'
+
+new_case 'auto-data-dir'
+make_bot_db "$HOME/Library/Application Support/orca/profiles/local-default/profile-state.db" \
+  '[{"name":"dev-butler","agent":"home-agent","launch":{"model":"home/model"}}]'
+make_bot_db "$WORK/$CASE/data/profiles/local-default/profile-state.db" \
+  '[{"name":"dev-butler","agent":"data-agent","launch":{"model":"data/model"}}]'
+unset ORCA_BOT_DB
+export ORCA_DATA_DIR="$WORK/$CASE/data"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'ORCA_DATA_DIR 自动路径 dry-run 退出 0'
+has 'worker: agent=data-agent (source=bot) model=data/model (source=bot)' 'ORCA_DATA_DIR 覆盖数据根'
+
+new_case 'bot-db-overrides-auto'
+make_bot_db "$HOME/Library/Application Support/orca/profiles/local-default/profile-state.db" \
+  '[{"name":"dev-butler","agent":"home-agent","launch":{"model":"home/model"}}]'
+make_bot_db "$WORK/$CASE/data/profiles/local-default/profile-state.db" \
+  '[{"name":"dev-butler","agent":"data-agent","launch":{"model":"data/model"}}]'
+make_bot_db "$WORK/$CASE/explicit.db" '[{"name":"dev-butler","agent":"explicit-agent","launch":{"model":"explicit/model"}}]'
+export ORCA_BOT_DB="$WORK/$CASE/explicit.db"
+export ORCA_DATA_DIR="$WORK/$CASE/data"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 'ORCA_BOT_DB 优先 dry-run 退出 0'
+has 'worker: agent=explicit-agent (source=bot) model=explicit/model (source=bot)' 'ORCA_BOT_DB 设置后只读它'
+
+new_case 'db-path-special'
+DB="$WORK/$CASE/db dir/profile#state.db"
+make_bot_db "$DB" '[{"name":"dev-butler","agent":"space-agent","launch":{"model":"space/model"}}]'
+export ORCA_BOT_DB="$DB"
+run_all demo/01 --repo "$P" --dry-run
+expect_rc 0 '含空格/# 的 DB 路径 dry-run 退出 0'
+has 'worker: agent=space-agent (source=bot) model=space/model (source=bot)' '含空格/# 的 DB 路径正确转义'
 
 printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || { printf '%s\n' "$FAILED"; exit 1; }

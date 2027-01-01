@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dispatch-once.sh <ticket-id> --repo <项目绝对路径> [--dry-run] [--run <run-id>] [--model <id>]
+# dispatch-once.sh <ticket-id> --repo <项目绝对路径> [--dry-run] [--run <run-id>] [--agent <id>] [--model <id>]
 #
 # 把 dev 的 DISPATCH 机械步骤收成一条命令：
 #   幂等检查 → plan 闸门（只读）→ 建 worktree → 写 worker prompt → 起 worker
@@ -12,7 +12,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
-# 模型单一源（item 90）：默认 worker 模型读 model-config.env 的 WORKER_MODEL；--model 仅显式一次性覆盖。
+# worker agent/model 统一优先级（各自独立）：--agent/--model 一次性覆盖 > dev-butler Bot 设置
+# （只读 profile-state.db botsNewerAgents，失败静默回退）> model-config.env 的 WORKER_AGENT/WORKER_MODEL。
 MODEL_CONFIG="${MODEL_CONFIG:-}"
 if [ -z "$MODEL_CONFIG" ]; then
   for candidate in "$SCRIPT_DIR/model-config.env" "$SCRIPT_DIR/../../scripts/model-config.env" "${ORCA_BIN_DIR:-$HOME/.orca/bin}/model-config.env"; do
@@ -25,6 +26,9 @@ fi
 
 usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
 
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
 TICKET="${1:-}"
 [ -n "$TICKET" ] || { usage >&2; exit 2; }
 shift || true
@@ -32,15 +36,22 @@ shift || true
 REPO=""
 DRY=0
 RUN_ID=""
-# Worker 默认模型来自模型单一源 scripts/model-config.env 的 WORKER_MODEL（item 90；部署副本
-# ~/.orca/bin/model-config.env）。改模型只改那一处，不要在这里写死。--model 仅用于显式的一次性
-# 覆盖；撞限额走 phases/monitor.md 的建 item 升级，绝不静默换模型顶上。
-MODEL="$WORKER_MODEL"
+CLI_AGENT=""
+CLI_MODEL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO="${2:-}"; shift ;;
     --run) RUN_ID="${2:-}"; shift ;;
-    --model) MODEL="${2:-}"; shift ;;
+    --agent)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ] || [ "${2#--}" != "$2" ]; then
+        echo "error: --agent 需要非空值" >&2; exit 2
+      fi
+      CLI_AGENT="$2"; shift ;;
+    --model)
+      if [ $# -lt 2 ] || [ -z "${2:-}" ] || [ "${2#--}" != "$2" ]; then
+        echo "error: --model 需要非空值" >&2; exit 2
+      fi
+      CLI_MODEL="$2"; shift ;;
     --dry-run) DRY=1 ;;
     -h | --help) usage; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
@@ -57,6 +68,90 @@ REGISTRY="${BOT_PROJECTS:-$HOME/.orca/bot-projects.md}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# ---- worker agent/model 解析（CLI > dev-butler Bot 设置 > model-config.env）----
+# 只读定位 Orca profile 的 profile-state.db；ORCA_BOT_DB 显式指定后只读它，否则按数据根 + profile 定位。
+resolve_bot_db() {
+  local profile="${ORCA_PROFILE:-local-default}" root db
+  if [ "${ORCA_BOT_DB+x}" = x ]; then
+    printf '%s' "$ORCA_BOT_DB"
+    return 0
+  fi
+  if [ -n "${ORCA_DATA_DIR:-}" ]; then
+    db="$ORCA_DATA_DIR/profiles/$profile/profile-state.db"
+    [ -f "$db" ] && printf '%s' "$db"
+    return 0
+  fi
+  for root in \
+    "$HOME/Library/Application Support/orca" \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/orca" \
+    "${APPDATA:+$APPDATA/orca}"; do
+    [ -n "$root" ] || continue
+    db="$root/profiles/$profile/profile-state.db"
+    if [ -f "$db" ]; then printf '%s' "$db"; return 0; fi
+  done
+  return 0
+}
+
+# 输出两行（agent / model 候选），任何失败（缺文件/缺表/坏 JSON/不可读/python3 失败）静默输出空。
+read_bot_settings() {
+  local db="$1"
+  [ -n "$db" ] && [ -f "$db" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$db" 2>/dev/null <<'PY'
+import json, os, sqlite3, sys
+from pathlib import Path
+agent = ""
+model = ""
+try:
+    uri = Path(os.path.abspath(sys.argv[1])).as_uri() + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        rows = con.execute("SELECT payload FROM profile_state_documents WHERE domain='botsNewerAgents'").fetchall()
+    finally:
+        con.close()
+    for (payload,) in rows:
+        try:
+            data = json.loads(payload)
+        except Exception:
+            continue
+        if not isinstance(data, list):
+            continue
+        for item in data:
+            if not isinstance(item, dict) or item.get("name") != "dev-butler":
+                continue
+            if not agent:
+                a = item.get("agent")
+                if isinstance(a, str) and a.strip():
+                    agent = a.strip()
+            if not model:
+                launch = item.get("launch")
+                if isinstance(launch, dict):
+                    m = launch.get("model")
+                    if isinstance(m, str) and m.strip():
+                        model = m.strip()
+except Exception:
+    agent = ""
+    model = ""
+sys.stdout.write(agent + "\n" + model + "\n")
+PY
+}
+
+BOT_AGENT=""
+BOT_MODEL=""
+BOT_DB="$(resolve_bot_db)"
+if [ -n "$BOT_DB" ]; then
+  BOT_OUT="$(read_bot_settings "$BOT_DB" 2>/dev/null || true)"
+  BOT_AGENT="$(printf '%s\n' "$BOT_OUT" | sed -n '1p')"
+  BOT_MODEL="$(printf '%s\n' "$BOT_OUT" | sed -n '2p')"
+fi
+if [ -n "$CLI_AGENT" ]; then AGENT="$CLI_AGENT"; AGENT_SOURCE="cli"
+elif [ -n "$BOT_AGENT" ]; then AGENT="$BOT_AGENT"; AGENT_SOURCE="bot"
+else AGENT="${WORKER_AGENT:-opencode2}"; AGENT_SOURCE="model-config"; fi
+if [ -n "$CLI_MODEL" ]; then MODEL="$CLI_MODEL"; MODEL_SOURCE="cli"
+elif [ -n "$BOT_MODEL" ]; then MODEL="$BOT_MODEL"; MODEL_SOURCE="bot"
+else MODEL="$WORKER_MODEL"; MODEL_SOURCE="model-config"; fi
+
 
 # 票面改动提交推送（item 132）：ticket.sh 的 `--local` 写入口只改工作树、不 commit/push，
 # 所以 Worktree / in-progress 这些票面改动得自己带上去，否则远端票面停在 ready-for-agent。
@@ -234,6 +329,7 @@ PROMPT_FILE="$(mktemp "${TMPDIR:-/tmp}/dispatch-${ID}.XXXXXX")"
 say "== dispatch $SLUG/$ID · $TITLE"
 say "branch=$BRANCH base=$BASE"
 say "prompt=$PROMPT_FILE ($(wc -l <"$PROMPT_FILE" | tr -d ' ') 行)"
+say "worker: agent=$AGENT (source=$AGENT_SOURCE) model=$MODEL (source=$MODEL_SOURCE)"
 if [ "$DRY" -eq 1 ]; then
   say "---- prompt ----"
   cat "$PROMPT_FILE"
@@ -241,7 +337,7 @@ if [ "$DRY" -eq 1 ]; then
   say "+ $ORCA orchestration run-create --objective \"$SLUG/$ID $TITLE\""
   say "+ $ORCA orchestration task-create --spec-file $PROMPT_FILE --task-title \"$ID $TITLE\""
   say "+ $ORCA worktree create --name $WT_NAME --repo path:$REPO --branch $BRANCH --base-branch $BASE"
-  say "+ $ORCA orchestration worker-start --task <id> --worktree path:<wt> --agent opencode --model $MODEL"
+  say "+ $ORCA orchestration worker-start --task <id> --worktree path:<wt> --agent $AGENT --model $MODEL"
   say "+ 写 **Worktree:** 到票面"
   say "+ $TICKET_SH claim $ID --local $REPO/.scratch/$FEAT/issues"
   say "+ git -C $REPO commit/push 票面（claim → in-progress）"
@@ -273,7 +369,7 @@ try:
 except Exception: print("")' 2>/dev/null)"
 [ -n "$WT_PATH" ] || { rm -f "$PROMPT_FILE"; die "worktree 创建成功但解析不到路径：$(printf '%s' "$WT_JSON" | head -c 200)"; }
 
-WORKER_JSON="$("$ORCA" orchestration worker-start --task "$TASK_ID" --worktree "path:$WT_PATH" --agent opencode --model "$MODEL" --json 2>&1)" || {
+WORKER_JSON="$("$ORCA" orchestration worker-start --task "$TASK_ID" --worktree "path:$WT_PATH" --agent "$AGENT" --model "$MODEL" --json 2>&1)" || {
   rm -f "$PROMPT_FILE"
   die "worker-start 失败（worktree 留在 ${WT_PATH}）：$(printf '%s' "$WORKER_JSON" | head -2)"
 }
