@@ -28,11 +28,17 @@
 $HOME/.orca/bots/merge-butler/scripts/merge-once.sh --next <项目绝对路径>
 ```
 
-它自己扫描候票、抢锁、从票里取 MR iid，然后串完 GATE → TEST → MERGE → main 复验 → MR note → CLOSE（票 `done`、提交推送、清 worktree、释放锁）。正常路径输出不到 10 行，最后两行是 `MERGE-ONCE DONE ...` 和 `NO RECHECK ...`。
+它自己扫描候票、抢锁、从票里取 MR iid，然后串完 GATE → TEST → MERGE → main 复验 → MR note → CLOSE（票 `done`、提交推送、清 worktree、释放锁），最后在 CLOSE 成功后调用一次 `post-merge-followup.sh notify --trigger merge` 做合并后回流评估。正常路径输出不到 10 行，最后几行含 `CLOSE OK ...`、`FOLLOWUP ...`、`MERGE-ONCE DONE ...` 和 `NO RECHECK ...`。
+
+合并后回流评估由 `scripts/post-merge-followup.sh` 单点负责评估/去重/发送/留 `pending`；merge-butler 只调用一次、不重试、不直发 handoff、不碰去重账本。`--no-close` 与 `MERGE-REFUSE manual` 不调用（由 ticket-watch 在票 `done` 时兜底）；评估器失败或超时只多一行 `FOLLOWUP warn ...`，**不影响合并结果**（票仍 `done` 且已 push，退出码仍 0）。
 
 | 输出 | 含义 | 做什么 |
 |---|---|---|
 | `MERGE-ONCE DONE` | 全部完成；`warnings=` 不是 none 就照实写进汇报 | 直接汇报。**不要再 pull、不要查 worktree、不要重跑 git status、不要读 phases** |
+| `FOLLOWUP noop ...` | CLOSE 后回流评估完成，无命中（普通合入） | 照常汇报，Notes 原样带出这一行 |
+| `FOLLOWUP sent ...` | 命中并已发送 handoff 给 dev-butler | 照常汇报，Notes 原样带出这一行 |
+| `FOLLOWUP duplicate ...` | 同一事件之前已通知过（去重跳过） | 照常汇报，Notes 原样带出这一行 |
+| `FOLLOWUP warn ...` | 回流评估失败/超时/发送失败（失败留由评估器记 `pending`，ticket-watch 每轮 `retry-pending` 重试） | 仍按成功汇报，Notes 原样带出这一行；不要重跑、不要自己补发 |
 | `MERGE-ONCE IDLE` | 没有 `ready-to-merge` 的票 | 回一句「当前无待合并票」，停 |
 | `MERGE-FAIL <step>:` | 该步不过，**脚本已停手**（不会半合并） | 读对应阶段文件，按映射退回/升级 |
 | `MERGE-REFUSE manual:` | merge 节点是 `mode: manual`，脚本拒绝自动合并 | 不要加 `--force` 绕过；按「第 0 步」发 DM 后停 |
@@ -105,6 +111,7 @@ Blocked:
 
 Notes:
 - 脚本 warnings 原样照抄，没有就不写这一行
+- `FOLLOWUP sent|duplicate|noop|warn ...` 一行原样照抄，没有就不写
 ```
 
 ## 安全

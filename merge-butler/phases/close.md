@@ -2,6 +2,21 @@
 
 > 正常路径由 `scripts/merge-once.sh <iid> <repo>` 代跑（票置 done、提交推送、清 worktree、释放锁，含在一条命令里）；本文件用于失败处理、手动收口、以及 `--no-close` 之后的补做。
 
+## 合并后自动回流评估（merge-once 内置）
+
+CLOSE 成功（`CLOSE OK ticket=... commit=...` 之后、`MERGE-ONCE DONE` 之前）`merge-once.sh` 会调用一次 `post-merge-followup.sh notify --trigger merge --project <票仓> --ticket <NN> --mr <iid> --commit <merge_sha> --files <合并点第一父 diff 列表>`：
+
+- 评估/去重/发送 handoff/留 `pending` 都只在 `post-merge-followup.sh`；merge-butler 只调用一次、不重试、不直发 handoff、不碰去重账本。
+- 改动文件取 `git diff --name-only "$msha"^1 "$msha"`（二父 merge commit 与单父 squash commit 都成立），不复用票面还原用的 `prev_sha`。
+- 输出一行 `FOLLOWUP ...`：
+  - `FOLLOWUP noop ...`：普通合入，无回流命中；
+  - `FOLLOWUP sent ...`：命中并已发 handoff 给 dev-butler；
+  - `FOLLOWUP duplicate ...`：同一事件已通知过，去重跳过；
+  - `FOLLOWUP warn ...`：评估器非 0、超时或发送失败；失败由评估器记 `pending`，之后由 ticket-watch 每轮 `retry-pending` 重试。**只记这一行，不改变合并结果**（`MERGE-ONCE DONE` 照常输出、退出码 0、票仍 `done` 且已 push），不要重跑 merge-once 或自己补发。
+- `MERGE-ONCE DONE` 的 `warnings=` 与 `FOLLOWUP ...` 行都原样写进汇报 Notes。
+- `--no-close`、`MERGE-REFUSE manual` 与合并前失败路径不调用评估器；这些情况（人合并 + `ticket.sh close`、或后续手工补 CLOSE）由 ticket-watch 检测票变 `done` 时兜底覆盖。
+- 「已合并但票没 done」的幂等恢复路径（`SKIP already merged` 后补完 CLOSE）同样在 CLOSE 成功后调用一次。
+
 
 ## 先看：慢模型下用「一条命令收口」
 

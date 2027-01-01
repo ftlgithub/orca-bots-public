@@ -163,6 +163,7 @@ STUB
 
 run() {
   OUT="$(HOME="$HOME_DIR" ORCA_BIN_DIR="$BIN" BOT_PROJECTS="${BOT_PROJECTS:-}" GH_TOKEN=test \
+    POST_MERGE_BIN="${POST_MERGE_BIN:-}" MERGE_FOLLOWUP_TIMEOUT="${MERGE_FOLLOWUP_TIMEOUT:-}" \
     PATH="$BIN:$PATH" bash "$MERGE_ONCE" "$@" 2>&1)"
   RC=$?
 }
@@ -170,6 +171,7 @@ run() {
 # 把 merge-once 复制到夹具里，旁边放桩门禁：用来断言透传的是代码仓
 run_copy() {
   OUT="$(HOME="$HOME_DIR" ORCA_BIN_DIR="$BIN" BOT_PROJECTS="${BOT_PROJECTS:-}" GH_TOKEN=test \
+    POST_MERGE_BIN="${POST_MERGE_BIN:-}" MERGE_FOLLOWUP_TIMEOUT="${MERGE_FOLLOWUP_TIMEOUT:-}" \
     PATH="$BIN:$PATH" bash "$CASE_DIR/merge-butler/scripts/merge-once.sh" "$@" 2>&1)"
   RC=$?
 }
@@ -273,7 +275,9 @@ STUB
   chmod +x "$CASE_DIR/merge-butler/scripts/merge-gate.sh" "$CASE_DIR/merge-butler/scripts/merge-verify.sh"
 }
 
-write_gh_stateful_stub() { # 合并前回 open，桩记下 pr merge 后回 merged
+write_gh_stateful_stub() { # [premerged] 合并前回 open，桩记下 pr merge 后回 merged
+  local pre="${1:-}"
+  local merge_sha="${CASE_MERGE_SHA:-$CLOSE_MERGE_SHA}"
   cat > "$BIN/gh" <<STUB
 #!/usr/bin/env bash
 printf 'gh %s\n' "\$*" >> "$GH_CALLS"
@@ -282,8 +286,8 @@ case "\$*" in
   *"pr merge "*) : > "$CASE_DIR/merged.marker"; exit 0 ;;
   *"pr comment "*) exit 0 ;;
   *"/pulls/"*)
-    if [ -f "$CASE_DIR/merged.marker" ]; then
-      printf '{"merged":true,"state":"closed","merge_commit_sha":"$CLOSE_MERGE_SHA","base":{"ref":"main"},"head":{"sha":"$CLOSE_HEAD_SHA","ref":"feat/x","repo":{"full_name":"acme/code-repo"}}}\n'
+    if [ -n "$pre" ] || [ -f "$CASE_DIR/merged.marker" ]; then
+      printf '{"merged":true,"state":"closed","merge_commit_sha":"$merge_sha","base":{"ref":"main"},"head":{"sha":"$CLOSE_HEAD_SHA","ref":"feat/x","repo":{"full_name":"acme/code-repo"}}}\n'
     else
       printf '{"merged":false,"state":"open","merge_commit_sha":"","base":{"ref":"main"},"head":{"sha":"$CLOSE_HEAD_SHA","ref":"feat/x","repo":{"full_name":"acme/code-repo"}}}\n'
     fi ;;
@@ -294,10 +298,11 @@ STUB
   cp "$BIN/gh" "$BIN/glab"
 }
 
-new_cross_close_case() { # <用例> <ok|no-ticket-sh|push-fail|wt-guard|ticket-branch>
+new_cross_close_case() { # <用例> <ok|no-ticket-sh|push-fail|wt-guard|ticket-branch|real-merge|real-squash|recovery>
   CASE="$1"
   local variant="${2:-ok}"
   local ticket_branch=main
+  CASE_MERGE_SHA="$CLOSE_MERGE_SHA"
   if [ "$variant" = "ticket-branch" ]; then ticket_branch=tickets/main; fi
   local d="$WORK/$CASE"
   CASE_DIR="$d"
@@ -345,13 +350,37 @@ new_cross_close_case() { # <用例> <ok|no-ticket-sh|push-fail|wt-guard|ticket-b
   git -C "$CODE" commit -q -m init
   git -C "$CODE" remote add origin "$CODE_REMOTE"
   git -C "$CODE" push -q origin main
+  if [ "$variant" = "real-merge" ] || [ "$variant" = "real-squash" ] || [ "$variant" = "recovery" ]; then
+    git -C "$CODE" checkout -q -b feat/change
+    mkdir -p "$CODE/docs"
+    printf 'new doc\n' > "$CODE/docs/note.md"
+    printf 'run\n' > "$CODE/run.sh"
+    git -C "$CODE" add -A
+    git -C "$CODE" commit -q -m "feat: change"
+    git -C "$CODE" checkout -q main
+    printf 'other pr\n' > "$CODE/other-main.txt"
+    git -C "$CODE" add -A
+    git -C "$CODE" commit -q -m "other main change"
+    if [ "$variant" = "real-squash" ]; then
+      git -C "$CODE" merge -q --squash feat/change >/dev/null 2>&1
+      git -C "$CODE" commit -q -m "feat: squash"
+    else
+      git -C "$CODE" merge -q --no-ff feat/change -m "merge feat/change" >/dev/null 2>&1
+    fi
+    CASE_MERGE_SHA="$(git -C "$CODE" rev-parse HEAD)"
+    git -C "$CODE" push -q origin main
+  fi
   printf '%s\n' \
     '| slug | path | remote | default_branch | test_cmd |' \
     '|---|---|---|---|---|' \
     "| ticket-repo | $REPO | https://github.com/acme/ticket-repo.git | main | - |" \
     "| code-repo | $CODE | git@github.com:acme/code-repo.git | main | - |" > "$BOT_PROJECTS"
   write_claim_stub
-  write_gh_stateful_stub
+  if [ "$variant" = "recovery" ]; then
+    write_gh_stateful_stub premerged
+  else
+    write_gh_stateful_stub
+  fi
   if [ "$variant" = "wt-guard" ]; then
     write_orca_stub "{\"result\":{\"worktrees\":[{\"displayName\":\"06-x\",\"path\":\"$REPO\"}]}}" "$d/orca.calls"
   else
@@ -367,6 +396,7 @@ new_cross_close_case() { # <用例> <ok|no-ticket-sh|push-fail|wt-guard|ticket-b
 
 run_close() {
   OUT="$(HOME="$HOME_DIR" ORCA_BIN_DIR="$BIN" BOT_PROJECTS="$BOT_PROJECTS" GH_TOKEN=test \
+    POST_MERGE_BIN="${POST_MERGE_BIN:-}" MERGE_FOLLOWUP_TIMEOUT="${MERGE_FOLLOWUP_TIMEOUT:-}" \
     GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     PATH="$BIN:$PATH" bash "$CASE_DIR/merge-butler/scripts/merge-once.sh" "$@" 2>&1)"
   RC=$?
@@ -421,6 +451,65 @@ expect_no_worktree_rm() {
     bad "$1" "orca 被调用 rm：$(tr '\n' '|' < "$CASE_DIR/orca.calls")"
   else
     ok "$1"
+  fi
+}
+
+write_followup_stub() { # <noop|sent|duplicate|pending|fail|sleep> [dest]
+  local variant="$1" dest="${2:-$CASE_DIR/stub-followup.sh}"
+  mkdir -p "$(dirname "$dest")"
+  cat > "$dest" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$CASE_DIR/followup.calls"
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = "--files" ]; then
+    cp "\$a" "$CASE_DIR/followup.files" 2>/dev/null || true
+  fi
+  prev="\$a"
+done
+case "$variant" in
+  noop) printf 'followup=noop\nreason=no-hit\nkey=demo|06|code-repo#42\n'; exit 0 ;;
+  sent) printf 'followup=sent\nreason=-\nkey=demo|06|code-repo#42\nmsg_id=msg_stub\n'; exit 0 ;;
+  duplicate) printf 'followup=duplicate\nreason=already-sent\nkey=demo|06|code-repo#42\nmsg_id=msg_stub\n'; exit 0 ;;
+  pending) printf 'followup=pending\nreason=send-failed:rc=1\nkey=demo|06|code-repo#42\n'; exit 0 ;;
+  fail) echo "boom" >&2; exit 3 ;;
+  sleep) exec sleep 5 ;;
+esac
+STUB
+  chmod +x "$dest"
+}
+
+expect_followup_calls() { # <expected>
+  local n=0
+  if [ -f "$CASE_DIR/followup.calls" ]; then
+    n="$(wc -l < "$CASE_DIR/followup.calls" | tr -d ' ')"
+  fi
+  if [ "${n:-0}" = "$1" ]; then ok "评估器调用 $1 次"; else bad "评估器调用 $1 次" "实际 ${n:-0} 次：$(tr '\n' '|' < "$CASE_DIR/followup.calls" 2>/dev/null)"; fi
+}
+expect_followup_args() { # <expected commit sha> [ticket] [mr]
+  local sha="$1" ticket="${2:-06}" mr="${3:-42}" line
+  line="$(head -1 "$CASE_DIR/followup.calls" 2>/dev/null)"
+  case "$line" in
+    "notify --trigger merge --project $REPO --ticket $ticket --mr $mr --commit $sha --files "*) ok '参数：notify --trigger merge --project <票仓> --ticket <NN> --mr <iid> --commit <merge_sha> --files <list>' ;;
+    *) bad '评估器参数符合约定' "实际：${line:-<无>}" ;;
+  esac
+}
+expect_followup_files() { # <expected space-separated sorted lines>
+  local got want
+  got="$(sort "$CASE_DIR/followup.files" 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
+  want="$(printf '%s\n' "$1" | sort | tr '\n' ' ' | sed 's/ *$//')"
+  if [ "$got" = "$want" ]; then ok "--files 是合并点第一父 diff（不含合并间隙的 main 改动）"; else bad "--files 是合并点第一父 diff" "期望 [$want] 实际 [$got]"; fi
+}
+expect_followup_lines() { # <count>
+  local n
+  n="$(printf '%s\n' "$OUT" | grep -cE '^FOLLOWUP ')"
+  if [ "$n" = "$1" ]; then ok "FOLLOWUP 行数=$1"; else bad "FOLLOWUP 行数=$1" "实际 ${n}：$(printf '%s' "$OUT" | tr '\n' '|')"; fi
+}
+expect_order() { # <first substring> <second substring>
+  if printf '%s\n' "$OUT" | awk -v a="$1" -v b="$2" 'index($0,a){ia=NR} index($0,b){ib=NR} END{exit !(ia && ib && ia<ib)}'; then
+    ok "输出顺序：$1 → $2"
+  else
+    bad "输出顺序：$1 → $2" "$(printf '%s' "$OUT" | tr '\n' '|')"
   fi
 }
 
@@ -631,6 +720,158 @@ expect_out "worktree 06-x 属于 ${wt_slug}（不是代码仓 ${code_slug}），
 expect_out '^CLOSE OK ticket=06 ' '照常打出 CLOSE OK'
 expect_ticket_pushed
 expect_no_worktree_rm '没有清理不属于代码仓的 worktree'
+
+# ---------------------------------------------------------------------------
+section '6. 合并后回流：CLOSE 成功后调用评估器一次'
+
+new_cross_close_case 'followup-noop' real-merge
+write_followup_stub noop "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO"
+expect_rc 0 '普通合入（noop）：整体成功'
+expect_out '^CLOSE OK ticket=06 ' '仍有 CLOSE OK'
+expect_out '^FOLLOWUP noop ' '输出 FOLLOWUP noop 一行'
+expect_out '^MERGE-ONCE DONE ' '仍有 MERGE-ONCE DONE'
+expect_followup_lines 1 '只输出一行 FOLLOWUP'
+expect_order 'CLOSE OK' 'FOLLOWUP noop' 'FOLLOWUP 在 CLOSE OK 之后'
+expect_order 'FOLLOWUP noop' 'MERGE-ONCE DONE' 'FOLLOWUP 在 MERGE-ONCE DONE 之前'
+expect_followup_calls 1 '评估器只调用一次'
+expect_followup_args "$CASE_MERGE_SHA"
+expect_followup_files 'docs/note.md
+run.sh'
+expect_ticket_pushed
+
+new_cross_close_case 'followup-squash-files' real-squash
+write_followup_stub noop "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO"
+expect_rc 0 '单父 squash commit：整体成功'
+expect_out '^FOLLOWUP noop ' 'squash：输出 FOLLOWUP noop'
+expect_followup_calls 1 'squash：评估器只调用一次'
+expect_followup_args "$CASE_MERGE_SHA"
+expect_followup_files 'docs/note.md
+run.sh'
+
+new_cross_close_case 'followup-sent' real-merge
+write_followup_stub sent "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO"
+expect_rc 0 '命中发送成功：整体成功'
+expect_out '^FOLLOWUP sent key=demo\|06\|code-repo#42 msg_id=msg_stub$' '输出 FOLLOWUP sent 一行'
+expect_out '^MERGE-ONCE DONE ' 'sent：仍有 MERGE-ONCE DONE'
+expect_followup_lines 1 'sent：只输出一行 FOLLOWUP'
+expect_followup_calls 1 'sent：评估器只调用一次'
+
+new_cross_close_case 'followup-duplicate' real-merge
+write_followup_stub duplicate "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO"
+expect_rc 0 '重复事件：整体成功'
+expect_out '^FOLLOWUP duplicate key=demo\|06\|code-repo#42 reason=already-sent$' '输出 FOLLOWUP duplicate 一行'
+expect_followup_lines 1 'duplicate：只输出一行 FOLLOWUP'
+expect_followup_calls 1 'duplicate：评估器只调用一次'
+
+new_cross_close_case 'followup-pending' real-merge
+write_followup_stub pending "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO"
+expect_rc 0 '发送失败（pending）：仍退出 0'
+expect_out '^FOLLOWUP warn followup=pending reason=send-failed:rc=1; handoff 发送与去重只在 post-merge-followup\.sh$' '发送失败：输出 FOLLOWUP warn 并提示单点'
+expect_out '^MERGE-ONCE DONE ' 'pending：仍有 MERGE-ONCE DONE'
+expect_followup_lines 1 'pending：只输出一行 FOLLOWUP'
+expect_followup_calls 1 'pending：评估器只调用一次（不重试）'
+expect_ticket_pushed
+
+new_cross_close_case 'followup-fail' real-merge
+write_followup_stub fail "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO"
+expect_rc 0 '评估器非 0：合并仍成功退出 0'
+expect_out '^FOLLOWUP warn evaluator_rc=3; handoff 发送与去重只在 post-merge-followup\.sh$' '评估器非 0：输出 FOLLOWUP warn 并提示单点'
+expect_out '^MERGE-ONCE DONE ' 'fail：仍有 MERGE-ONCE DONE'
+expect_followup_lines 1 'fail：只输出一行 FOLLOWUP'
+expect_followup_calls 1 'fail：评估器只调用一次（不重试）'
+expect_ticket_pushed
+
+new_cross_close_case 'followup-timeout' real-merge
+write_followup_stub sleep "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" MERGE_FOLLOWUP_TIMEOUT=1 run_close --next "$REPO"
+expect_rc 0 '评估器超时：合并仍成功退出 0'
+expect_out '^FOLLOWUP warn timeout=1s; handoff 发送与去重只在 post-merge-followup\.sh$' '超时：输出 FOLLOWUP warn 并提示单点'
+expect_out '^MERGE-ONCE DONE ' 'timeout：仍有 MERGE-ONCE DONE'
+expect_followup_lines 1 'timeout：只输出一行 FOLLOWUP'
+expect_followup_calls 1 'timeout：只调用一次'
+expect_ticket_pushed
+
+new_cross_close_case 'followup-recovery' recovery
+write_followup_stub sent "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO"
+expect_rc 0 '已合并恢复路径：整体成功'
+expect_out '^SKIP already merged !42 ' '走上 SKIP already merged 恢复路径'
+expect_out '^CLOSE OK ticket=06 ' '补完 CLOSE'
+expect_out '^FOLLOWUP sent ' '补完 CLOSE 后调用评估器一次'
+expect_followup_calls 1 '恢复路径：评估器只调用一次'
+expect_followup_args "$CASE_MERGE_SHA"
+expect_followup_files 'docs/note.md
+run.sh'
+expect_ticket_pushed
+
+new_cross_close_case 'followup-no-close' real-merge
+write_followup_stub noop "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_close --next "$REPO" --no-close
+expect_rc 0 '--no-close：退出 0'
+expect_out '^CLOSE SKIPPED' '--no-close：照常跳过 CLOSE'
+expect_no_out '^FOLLOWUP' '--no-close：不调用评估器（无 FOLLOWUP 行）'
+expect_followup_calls 0 '--no-close：评估器 0 次调用'
+
+new_cross_close_case 'followup-home-default' real-merge
+write_followup_stub noop "$HOME_DIR/.orca/bin/post-merge-followup.sh"
+run_close --next "$REPO"
+expect_rc 0 '默认路径 ~/.orca/bin：整体成功'
+expect_out '^FOLLOWUP noop ' '默认路径 HOME 下评估器被调用'
+expect_followup_calls 1 '默认路径：评估器只调用一次'
+
+new_cross_close_case 'followup-ticket-repo-fallback' real-merge
+write_followup_stub noop "$REPO/scripts/post-merge-followup.sh"
+run_close --next "$REPO"
+expect_rc 0 'HOME 无评估器时回退票仓 scripts：整体成功'
+expect_out '^FOLLOWUP noop ' '回退 $TICKET_REPO/scripts/post-merge-followup.sh'
+expect_followup_calls 1 '回退路径：评估器只调用一次'
+
+new_case 'followup-manual'
+write_reader manual
+write_followup_stub noop "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run 12 "$REPO"
+expect_rc 1 'manual：仍拒绝自动合并'
+expect_out '^MERGE-REFUSE manual' 'manual：仍输出 MERGE-REFUSE'
+expect_no_out '^FOLLOWUP' 'MERGE-REFUSE manual：不调用评估器'
+expect_followup_calls 0 'MERGE-REFUSE manual：评估器 0 次调用'
+
+new_cross_case 'followup-gate-fail' 'https://github.com/Acme/Code-Repo/pull/42'
+write_gate_stub
+write_followup_stub noop "$CASE_DIR/stub-followup.sh"
+POST_MERGE_BIN="$CASE_DIR/stub-followup.sh" run_copy --next "$REPO"
+expect_rc 1 '门禁失败停在合并前：退出 1'
+expect_no_out '^FOLLOWUP' '门禁失败：不调用评估器'
+expect_followup_calls 0 '门禁失败：评估器 0 次调用'
+
+# ---------------------------------------------------------------------------
+section '7. 结构断言：handoff 发送与去重只在 post-merge-followup.sh'
+
+if grep -qE 'orca[[:space:]]+orchestration[[:space:]]+send' "$MERGE_ONCE"; then
+  bad 'merge-once.sh 不直发 dev-butler handoff' 'handoff 发送与去重只在 post-merge-followup.sh'
+else
+  ok 'merge-once.sh 不直接调用 orca orchestration send（handoff 发送与去重只在 post-merge-followup.sh）'
+fi
+if grep -q 'post-merge-followup\.tsv' "$MERGE_ONCE"; then
+  bad 'merge-once.sh 不碰去重账本' 'handoff 发送与去重只在 post-merge-followup.sh'
+else
+  ok 'merge-once.sh 不写 post-merge-followup.tsv 去重账本（handoff 发送与去重只在 post-merge-followup.sh）'
+fi
+if grep -q 'post-merge-followup\.sh' "$MERGE_ONCE"; then
+  ok 'merge-once.sh 只调用 post-merge-followup.sh'
+else
+  bad 'merge-once.sh 只调用 post-merge-followup.sh' 'handoff 发送与去重只在 post-merge-followup.sh'
+fi
+if grep -q 'handoff 发送与去重只在 post-merge-followup\.sh' "$MERGE_ONCE"; then
+  ok '失败信息提示 handoff 发送与去重只在 post-merge-followup.sh'
+else
+  bad '失败信息提示 handoff 发送与去重只在 post-merge-followup.sh' '源码里缺提示文本'
+fi
 
 # ---------------------------------------------------------------------------
 printf '\n\033[1m结果：%d 通过，%d 失败\033[0m\n' "$PASS" "$FAIL"

@@ -508,17 +508,21 @@ EOF
 - 触发前先 `scan-claim.sh claim`；抢不到锁不丢事件：保留旧状态、下一轮重试（首次与每 60s 记一行，超过 900s 记 ALERT），不会和定时扫描撞车。
 - dev 闸门拦住记 `pending-gate`（状态先落盘，交给定时扫描兜底，同时按 `TICKET_WATCH_GATE_RETRY_SECONDS` 默认 60s 重试补触发）；等待超过 `TICKET_WATCH_GATE_ALERT_SECONDS`（默认 900s）写一行 `ALERT … pending-gate 已等 Ns`，只告警一次、**不停止重试**（item 92）。
 - 触发失败立刻释放锁，避免白等 12 分钟 TTL。
+- **票变 `done` 的 done 事件（已提交、非首次 seed）**做两件互相独立的事，任一项失败都只记日志、不阻止 `status.tsv` 落盘：
+  - **回流兜底**：取票号、票面 `**MR:**` 链接（归一为 iid）与票面 done 提交 sha，调 `post-merge-followup.sh notify --trigger watch --project <项目> --ticket <NN> [--mr <iid>] [--commit <sha>] --ticket-file <票文件>`（同票号跨 feature 目录时由 `--ticket-file` 锁定真实 done 票）。评估器内部去重（merge-butler 已发过返回 `duplicate`；发送失败留 `pending`）；watcher **不直接发 handoff、不写 `post-merge-followup.tsv` 去重账本**。日志 `FOLLOWUP notify ...` / 失败 `FOLLOWUP-WARN notify ...`。
+  - **解阻塞候选扫描**：本轮有票变 done 且本轮尚未发生过 dev 路由触发时，用 `ticket.sh next --local` 找可派候选，找到则走既有 `dev_gate` + `fire dev`；闸门拦截或锁忙都记 `pending-gate`（key 为候选票路径 + `ready-for-agent`，由既有 `retry_gated` 补触发）；无候选静默（不写 `pending-gate`、不刷 `gate-skip`）；同一 done 轮只触发一次，后续轮不重复，seed 的 done 不触发。`TICKET_WATCH_DONE_UNBLOCK=0` 一键关闭此项（默认开启），不影响回流兜底与 `retry-pending`。日志 `DONE-UNBLOCK ...` / `DONE-UNBLOCK-WARN ...`。
+- 每轮 `pass()` 调一次 `post-merge-followup.sh retry-pending --project <项目>` 处理到期的 `pending` 行；无 pending 文件/无到期行时无额外日志、不调 orca（开销仅为读空文件）。
 - **只覆盖本机这个 checkout 的变化**；别的机器推上来的状态仍由定时扫描接住。两者叠加是安全的，锁保证互斥。
 
 **自检（不碰真实 Orca、不碰真实项目）：**
 
 ```bash
-./scripts/tests/test-ticket-watch.sh        # 88 个断言：路由、去重、抢锁、失败释放、env 清洗、pending-gate ALERT、常驻循环
+./scripts/tests/test-ticket-watch.sh        # 172 个断言：路由、去重、抢锁、失败释放、env 清洗、pending-gate ALERT、常驻、done 回流兜底/retry-pending、解阻塞候选扫描、失败隔离、结构断言
 ```
 
 它用夹具项目 + 桩 `orca` / `scan-claim.sh`，只验证监听器自己的逻辑，不触发任何真 automation；测试进程的 `HOME` / `TICKET_WATCH_STATE` 都指向临时目录，并在结束断言生产 `~/.orca` 关键 state 的 sha256 前后一致（item 92）。
 
-`scripts/ticket-watch.sh` 已在 `RUNTIME_TOOLS` 内，由 `sync-runtime.sh` 装到 `~/.orca/bin/ticket-watch.sh`（改完需重启常驻 watcher 才生效）。`scripts/init-project.sh` 生成的 zshrc gateway 块与 launchd plist **幂等更新**：重复跑不会重复追加，且始终指向当前 `$HOME/.orca/bin/ticket-watch.sh`（脚本路径变更时原位替换）。
+`scripts/ticket-watch.sh` 已在 `RUNTIME_TOOLS` 内，由 `sync-runtime.sh` 装到 `~/.orca/bin/ticket-watch.sh`（改完需 sync-runtime 并按本机项目配置逐个重启常驻 watcher 才生效）。`scripts/init-project.sh` 生成的 zshrc gateway 块与 launchd plist **幂等更新**：重复跑不会重复追加，且始终指向当前 `$HOME/.orca/bin/ticket-watch.sh`（脚本路径变更时原位替换）。
 
 launchd 常驻（`~/Library/LaunchAgents/local.orca.ticket-watch.<slug>.plist`，由 `init-project.sh` 生成）：
 
@@ -647,6 +651,17 @@ stall-watch.sh --(STALL_NOTIFY_CMD, 每写一行 STALL 一次)--> stall-notify.s
   ```
   同一临时项目上演示冷却：固定 `STALL_NOW=<epoch>`（仅测试用）在同一 `STALL_COOLDOWN_FILE` 下连跑两轮，第二轮同一票同一状态只出现 `DEFER`（stderr），不写 `STALL`、不再调 notify。若要在临时 state 下直接测 `stall-notify.sh`，再补 `STALL_CONF=<临时 conf>`（或复制生产 `stall.conf` 到临时目录，只读 automation id）。
 - **自检**（桩 `orca`，不触发真 automation）：`./scripts/tests/test-stall-watch.sh`（阈值/冷却/三态/升级兼容/隔离/单实例守卫/`anomalous_idle` 限频/卫生/notify 一次/超时）、`./scripts/tests/test-stall-notify.sh`（限频/失败/缺配置/配置解析/阈值键忽略/enabled 检查：先 show 再 run、disabled skipped、show 失败 skip、限频不调 show）。
+
+### 5.9.2 合并后回流兜底 / done 解阻塞 / 去重账本排障
+
+**合并后回流兜底**（`post-merge-followup.sh` 单点评估器）：`merge-once.sh` 在 CLOSE 成功后调一次 `notify --trigger merge`（主触发）；`ticket-watch.sh` 在票从非 `done` 变 `done` 时兜底调一次 `notify --trigger watch`（带 `--ticket-file` 锁定真实 done 票）。评估、去重账本、handoff 发送、pending 重试都只在 `post-merge-followup.sh`；两个调用方不直发 handoff、不写去重账本。评估器失败或超时只记日志/输出 `FOLLOWUP warn ...`，不改变合并结果，也不阻止 `status.tsv` 落盘。
+
+**排障：**
+
+- 看 watcher 日志里 `FOLLOWUP ...` / `FOLLOWUP-WARN ...` / `DONE-UNBLOCK ...` / `DONE-UNBLOCK-WARN ...` 行；`FOLLOWUP-WARN` 只表示评估器失败或发送失败留了 `pending`，下一轮 `retry-pending` 自动补发，不会重复通知。
+- 去重账本在 `~/.orca/runtime/<项目目录名>/post-merge-followup.tsv`（每行含 key/state/first_seen/last_attempt/attempts/alerted/msg_id/reason；`POST_MERGE_STATE_DIR` 可覆盖目录，测试用）；`state=sent` 表示已通知、永不重发，`pending` 按 60s 退避重试（超过 900s 首次 ALERT 继续重试），`sending` 超过 600s 视为 stale 接管重试，重评不再命中置 `sent`（`resolved-on-retry`）不发。需要补发/排查时手工跑 `post-merge-followup.sh evaluate|notify|retry-pending --project <项目>`，不要删 watcher 的 `status.tsv`。
+- 候选扫描不派工：确认 `TICKET_WATCH_DONE_UNBLOCK` 不是 `0`、`ticket.sh next --local <项目>/.scratch/<slug>/issues` 能出候选，并看 `~/.orca/ticket-watch/<key>/pending-gate.tsv`（闸门拦截或候选锁忙，按既有重试补触发）；普通状态变化的锁忙 defer 仍在 `pending.tsv`。
+- **改 `ticket-watch.sh` 后先 `bash scripts/sync-runtime.sh`，再按 `~/.orca/ticket-watch/*.conf` 逐个重启本机常驻 watcher 才生效**（sync 不会自动杀进程）。
 
 ### 5.10 TCC 受限目录（`~/Documents` 等）的替代方案
 
@@ -907,7 +922,7 @@ kill 后几秒内状态变 `done`。对话正文存在 opencode 自己的存储�
 5. 按 §5 建 5 条流水线 automation（Dev / Review / QA / Merge / Spec）——**UUID 是新生成的，不要抄旧机器**；再跑 `./scripts/init-global.sh` 建全局 4 条 chief automation（每日计划/摘要、停滞观察、停滞告警、watcher 守护）
 6. `orca automations list` 核对每项目 5 条 + 全局 4 条都 enabled，precheck 里的项目路径是本机路径
 7. 写 `~/.orca/ticket-watch/<slug>.conf`，UUID 用第 5 步新生成的（模板见 §5.9）；或直接用 `./scripts/init-project.sh <slug> <path>` 自动生成
-8. `./scripts/tests/test-ticket-watch.sh`（88 通过）→ 装 launchd plist（§5.9，改脚本路径）→ `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.orca.ticket-watch.<slug>.plist`
+8. `./scripts/tests/test-ticket-watch.sh`（172 通过）→ 装 launchd plist（§5.9，改脚本路径）→ `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.orca.ticket-watch.<slug>.plist`
 9. 验收：`--once --dry-run` 零输出；`launchctl list | grep ticket-watch` 有 PID
 
 ### 9.3 多机：只允许一台主
@@ -934,7 +949,7 @@ kill 后几秒内状态变 `done`。对话正文存在 opencode 自己的存储�
 ./scripts/sync-runtime.sh --check             # 必须退出 0（全部文件一致）
 orca automations list                          # 每项目 5 条 + 全局 4 条 enabled
 "$HOME/.orca/bin/scan-claim.sh" status dev <项目绝对路径>   # free
-./scripts/tests/test-ticket-watch.sh                 # 88 通过
+./scripts/tests/test-ticket-watch.sh                 # 172 通过
 ```
 
 ## 10. 汇报格式

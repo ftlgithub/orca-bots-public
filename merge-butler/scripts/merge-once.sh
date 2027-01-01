@@ -720,5 +720,97 @@ else
 fi
 
 echo "CLOSE OK ticket=$ID commit=$done_commit"
+
+# ---- 6.5 合并后回流评估（只调用一次 post-merge-followup.sh notify） --------
+# 评估/去重/发送/留 pending 全在 post-merge-followup.sh；这里不重试、不直发 handoff、
+# 不碰去重账本。回流失败只打一行 FOLLOWUP warn，不改变合并结果与退出码。
+FOLLOWUP_TIMEOUT="${MERGE_FOLLOWUP_TIMEOUT:-90}"
+case "$FOLLOWUP_TIMEOUT" in '' | *[!0-9]*) FOLLOWUP_TIMEOUT=90 ;; esac
+[ "$FOLLOWUP_TIMEOUT" -gt 0 ] || FOLLOWUP_TIMEOUT=90
+
+followup_notify() {
+  local bin="${POST_MERGE_BIN:-}" files_tmp out_tmp rc pid ticks waited i
+  local status reason key msg_id detail
+  if [ -z "$bin" ]; then
+    if [ -f "$HOME/.orca/bin/post-merge-followup.sh" ]; then
+      bin="$HOME/.orca/bin/post-merge-followup.sh"
+    else
+      bin="$TICKET_REPO/scripts/post-merge-followup.sh"
+    fi
+  fi
+  if [ ! -f "$bin" ]; then
+    printf 'FOLLOWUP warn evaluator_not_found=%s; handoff 发送与去重只在 post-merge-followup.sh\n' "$bin"
+    return 0
+  fi
+  files_tmp="$(mktemp "${TMPDIR:-/tmp}/merge-followup-files.XXXXXX" 2>/dev/null)" || files_tmp=""
+  out_tmp="$(mktemp "${TMPDIR:-/tmp}/merge-followup-out.XXXXXX" 2>/dev/null)" || out_tmp=""
+  if [ -z "$files_tmp" ] || [ -z "$out_tmp" ]; then
+    [ -n "$files_tmp" ] && rm -f "$files_tmp"
+    [ -n "$out_tmp" ] && rm -f "$out_tmp"
+    printf 'FOLLOWUP warn mktemp_failed; handoff 发送与去重只在 post-merge-followup.sh\n'
+    return 0
+  fi
+  # --files 用合并点第一父 diff（msha^1..msha），不复用 prev_sha（票面还原基准）。
+  git -C "$REPO" diff --name-only "$msha^1" "$msha" > "$files_tmp" 2>/dev/null || : > "$files_tmp"
+  bash "$bin" notify --trigger merge --project "$TICKET_REPO" --ticket "$ID" \
+    --mr "$IID" --commit "$msha" --files "$files_tmp" >"$out_tmp" 2>&1 &
+  pid=$!
+  ticks=$((FOLLOWUP_TIMEOUT * 10))
+  waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge "$ticks" ]; then
+      kill -TERM "$pid" 2>/dev/null || true
+      i=0
+      while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 20 ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+      kill -KILL "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      rm -f "$files_tmp" "$out_tmp"
+      printf 'FOLLOWUP warn timeout=%ss; handoff 发送与去重只在 post-merge-followup.sh\n' "$FOLLOWUP_TIMEOUT"
+      return 0
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  wait "$pid" 2>/dev/null
+  rc=$?
+  status="$(sed -n 's/^followup=//p' "$out_tmp" 2>/dev/null | head -1 | tr -d '\r')"
+  reason="$(sed -n 's/^reason=//p' "$out_tmp" 2>/dev/null | head -1 | tr -d '\r')"
+  key="$(sed -n 's/^key=//p' "$out_tmp" 2>/dev/null | head -1 | tr -d '\r')"
+  msg_id="$(sed -n 's/^msg_id=//p' "$out_tmp" 2>/dev/null | head -1 | tr -d '\r')"
+  rm -f "$files_tmp" "$out_tmp"
+  if [ "$rc" -ne 0 ]; then
+    detail="evaluator_rc=$rc"
+    [ -n "$reason" ] && detail="$detail reason=$reason"
+    printf 'FOLLOWUP warn %s; handoff 发送与去重只在 post-merge-followup.sh\n' "$detail"
+    return 0
+  fi
+  case "$status" in
+    sent)
+      detail="key=${key:--}"
+      [ -n "$msg_id" ] && detail="$detail msg_id=$msg_id"
+      printf 'FOLLOWUP sent %s\n' "$detail"
+      ;;
+    duplicate)
+      detail="key=${key:--}"
+      [ -n "$reason" ] && detail="$detail reason=$reason"
+      printf 'FOLLOWUP duplicate %s\n' "$detail"
+      ;;
+    noop)
+      detail="reason=${reason:-no-hit}"
+      printf 'FOLLOWUP noop %s\n' "$detail"
+      ;;
+    *)
+      detail="followup=${status:-missing}"
+      [ -n "$reason" ] && detail="$detail reason=$reason"
+      printf 'FOLLOWUP warn %s; handoff 发送与去重只在 post-merge-followup.sh\n' "$detail"
+      ;;
+  esac
+  return 0
+}
+
+followup_notify
 echo "MERGE-ONCE DONE $((SECONDS - START))s iid=$IID sha=${msha:0:7} tests=${tests:-?} did=${DID:-none} warnings=${WARN:-none}"
 echo "NO RECHECK: pull / push / worktree / release / mr-note 已由脚本完成；不要再 pull、不要查 worktree、不要重跑 git status，直接按 phases/report.md 汇报。"
