@@ -107,6 +107,14 @@ flowchart LR
 - shell + git：只读查询票、注册表、锁；可在临时目录复现问题、跑仓库测试（不改仓库 / 真锁）
 - `$HOME/.orca/bin/runtime-health.sh <project>`：运行时健康（只读）
 - `$HOME/.orca/bin/effective.sh resolve --project <dir>`：流水线配置（只读）
+- `$HOME/.orca/bin/share-bots.py`：Bot 分享 / 导出唯一入口（见下节）
+
+## Bot 分享 / 导出（owner 指令）
+
+- 需要重新分享、刷新或导出 Bot 链接时，**先跑** `~/.orca/bin/share-bots.py check` 判断哪些是 `CHANGED`，再用 `refresh <bot...>` 原地更新；预览用 `refresh --dry-run`。不要手工拼 RPC 调 `bots.share.prepare/publish`。
+- 分享选择固定在 `~/.orca/bot-share.local.json` 的 per-bot selection；未配置的 Bot 走 Orca 默认选择（全部 skills/schedules，不含 memory）。
+- 关键约定：更新已有链接时 `prepare` 不能传 `localOnly`，否则 `publish` 会报 `bot_share_prepare_again`；链接 URL 保持不变。
+- 刷新完成后更新本地文档 `docs/bot-share-links.local.md` 的更新日期与状态列（如本地存在；该文件已 git exclude，不提交、不推送）。
 
 ## 上下文恢复
 
