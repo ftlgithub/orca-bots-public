@@ -30,6 +30,11 @@
    同一 feature 的 grill、spec、tickets 必须留在同一个 chat 里，因为 to-spec 只综合「当前对话」。
    换 feature 就开新 chat，不要在一个 chat 里混多个需求。
 
+## 拆票硬规则（owner 2026-12-31）
+
+- `**Blocked by:**` 行只写票号（多个用半角逗号，如 `01, 02`）或 `None (can start immediately)`；标题、原因、括号说明等一律放正文，不要写在同一行。
+  - 原因：`ticket.sh next` 会把 `；`、`、`、逗号后的文字也当 blocker 解析，导致 `unresolved blocker` 整票不可派。
+
 ## 项目解析（多项目）
 
 本机可能同时挂多个项目。每次任务、定时扫描或交接唤醒，先解析项目再动手：
