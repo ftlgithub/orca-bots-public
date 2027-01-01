@@ -2,8 +2,8 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | 2.7 |
-| 生效日期 | 2026-12-31 |
+| 版本 | 2.8 |
+| 生效日期 | 2027-01-01 |
 | 适用范围 | 五个常驻流水线 Bot + 三个旁路 Bot（architect / chief / design）在 GitLab 或 GitHub 项目上的协作（`.scratch` 本地票） |
 | 维护者 | 工程负责人 |
 | 变更方式 | 走 PR 修改本文件；流程变更或出现新失败模式时更新 |
@@ -80,6 +80,8 @@ Spec ──写票(ready-for-agent)──> Dev ──开MR(in-review)──> Revi
 
 **MR:** <GitLab MR 或 GitHub PR 链接，Dev 开 MR/PR 后填；未开时留空>
 
+**Post-merge:** <合入后要做的动作，没有写 n/a>
+
 - [ ] 验收标准 1（可观测、可测试）
 - [ ] 验收标准 2
 ```
@@ -91,6 +93,7 @@ Spec ──写票(ready-for-agent)──> Dev ──开MR(in-review)──> Revi
 - `**测试 seam:**` 每票必写：写 1–2 个**公共可观察行为边界**（脚本/CLI/HTTP/页面交互/导出产物），不写私有函数；纯文档/配置/无代码改动的票写 `n/a`。新票由 Spec Bot 在 TICKETS 阶段按 spec 的 `## Test Plan` 填写；已在队列的存量 ready/changes-requested 票不回填，由 `dispatch-once.sh` 按 fallback 预置 1–2 个公共 seam 并在回报 `tdd:` 列出。代码票缺 `**测试 seam:**` → `needs-spec-rework`。
   示例：**测试 seam:** `packaging/tests/delivery.test.sh --check`（退出码/stdout 计数）；`packaging/webui` HTTP `/api/validate`（状态码/JSON）
 - `**Worktree:**` 可选：dev 派工时写 worktree 的**绝对路径**；缺失或留空即「未归因」，看板不按项目名或 worker 名猜。存量票不回填。
+- `**Post-merge:**` 可选：票面有合入后动作（部署 / 重启 / `sync-runtime` / `sync-project` / 真机或运行版验证 / 观察窗口）时必须写这一行，写明合入后要做的动作；没有则写 `n/a`。评估器 `post-merge-followup.sh` 以该行为显式判据（值非空且非 `n/a` / `none` / `无` / `-` 即命中），缺失时才退回扫验收清单关键词。该字段不阻塞 Dev 接收检查（缺失合法）。
 - 验收标准用 `- [ ]` 勾选框，最终验收由 QA 勾选。
 
 **交接块**（追加在票末尾，接手人先读这一段，≤10 行）：

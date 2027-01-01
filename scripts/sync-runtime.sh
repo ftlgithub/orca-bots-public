@@ -24,7 +24,7 @@ OPTIONAL_BOTS="architect-butler chief-butler design-butler"
 
 # 运行时工具清单（唯一一份）：读取器、启动器、health、rollback 与既有小工具。
 # sync-runtime 只按这张表安装；新增运行时脚本改这里，--check 缺文件即失败。
-RUNTIME_TOOLS="scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh review-tier.sh dev-precheck.sh chief-precheck.sh ticket-brief.sh effective.sh runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh pipeline"
+RUNTIME_TOOLS="scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh review-tier.sh dev-precheck.sh chief-precheck.sh ticket-brief.sh effective.sh runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh post-merge-followup.sh pipeline"
 
 is_optional() {
   case " $OPTIONAL_BOTS " in

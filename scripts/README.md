@@ -25,6 +25,7 @@ scripts/
 ├── model-config.env           模型配置单一源             │
 ├── qa-tier.sh / review-tier.sh / review-gate.sh / report-classify.sh / ticket-brief.sh / notify.sh
 ├── ticket-watch.sh / dev-precheck.sh / chief-precheck.sh  触发与 precheck
+├── post-merge-followup.sh     合并后回流评估器与通知单点（evaluate/notify/retry-pending）
 ├── stall-watch.sh / stall-notify.sh / shadow-watch.sh / gate-a-shadow.sh / zombie-reap.sh
 ├── runtime-health.sh / runtime-rollback.sh
 ├── check-bot-icons.sh / scan-compare.sh
@@ -33,7 +34,7 @@ scripts/
 └── tests/                    所有测试（test-*.sh、test_isolation_lib.sh、test-all.sh、test-scripts-index.sh）
 ```
 
-运行时部署只由 `scripts/sync-runtime.sh` 的 `RUNTIME_TOOLS` 驱动（当前 24 项，见下表“部署”列）。`init-project.sh`、`sync-project.sh`、`register-project.sh`、`sync-runtime.sh`、`check-bot-icons.sh`、`scan-compare.sh`、`gate-a-shadow.sh`、`ticket.sh` 与整个 `scripts/tests/` **不**部署到 `~/.orca/bin`；`ticket.sh`/`predicates.sh` 由 `register-project.sh`/`init-project.sh`/`sync-project.sh` 复制到项目 `scripts/`（四仓副本由 `test-acceptance.sh` 校验 sha256 一致）。
+运行时部署只由 `scripts/sync-runtime.sh` 的 `RUNTIME_TOOLS` 驱动（当前 25 项，见下表“部署”列）。`init-project.sh`、`sync-project.sh`、`register-project.sh`、`sync-runtime.sh`、`check-bot-icons.sh`、`scan-compare.sh`、`gate-a-shadow.sh`、`ticket.sh` 与整个 `scripts/tests/` **不**部署到 `~/.orca/bin`；`ticket.sh`/`predicates.sh` 由 `register-project.sh`/`init-project.sh`/`sync-project.sh` 复制到项目 `scripts/`（四仓副本由 `test-acceptance.sh` 校验 sha256 一致）。
 
 ## 逐脚本一览表
 
@@ -51,12 +52,13 @@ scripts/
 | `scripts/pipeline` | runtime-effective launcher：定位 `acme-plugin` 检出并 exec 其 CLI | `effective.sh`、Bot/文档命令、人工 | 是 | effective |
 | `scripts/dev-precheck.sh` | Dev Frontier 扫描 precheck：本项目桶满员（有效上限 override > plan > 默认 2，全局上限只认 override）/DAG 门禁 + `claim`/`claim-stale` | Dev automation precheck、`ticket-watch.sh`（dev 闸门） | 是 | 触发 / precheck |
 | `scripts/chief-precheck.sh` | chief-butler precheck：输入变化/plan 缺失过期才唤醒 | chief automation precheck | 是 | 触发 / precheck |
-| `scripts/ticket-watch.sh` | 事件驱动加速器：监听 `.scratch` 状态变化触发 automation；pending/defer/pending-gate ALERT | launchd / zshrc gateway / `init-project.sh` | 是 | 触发；改后需重启常驻进程 |
+| `scripts/ticket-watch.sh` | 事件驱动加速器：监听 `.scratch` 状态变化触发 automation；pending/defer/pending-gate ALERT；票变 `done` 时调 `post-merge-followup.sh` 回流兜底（`notify --trigger watch`）+ 每轮 `retry-pending`，并用 `ticket.sh next --local` 做解阻塞候选扫描（`TICKET_WATCH_DONE_UNBLOCK=0` 关闭） | launchd / zshrc gateway / `init-project.sh` | 是 | 触发；改后需重启常驻 watcher |
 | `scripts/ticket-brief.sh` | review/qa 机械取证（票面/MR/checks/threads/可选复测）+ 首动作自动写锁身份 | review/qa phases | 是 | review / QA |
 | `scripts/review-gate.sh` | review 置 `review-approved` 前的未 resolve thread 预闸（GitHub/GitLab） | `ticket.sh status --node review --port pass`、review 预检 | 是 | review |
 | `scripts/report-classify.sh` | worker 回报分类（按 body `status:`：done/question/blocked/failed/unknown） | `report-check.sh`、monitor | 是 | dev / report |
 | `scripts/qa-tier.sh` | QA 分档建议（`suggest` T0/T1/full）与预算计时器（`budget`，超时升档） | QA intake/execute phases、QA automation prompt | 是 | QA |
 | `scripts/review-tier.sh` | review 风险定级（`classify`，别名 `suggest`）：票面 + diff 统计 → `R0/R1/R2` 与命中理由；R1 30 行 / 3 个代码文件（文档/fixture/票面不计文件数）；只读，任何不确定一律 R2 | review-butler INTAKE、人工 | 是 | review |
+| `scripts/post-merge-followup.sh` | 合并后回流评估器与通知单点：判据 A/B/C 只读评估（`evaluate`）、去重账本 + handoff 发送（`notify`）、pending 退避重试（`retry-pending`）；只通知不执行、不改票/不改 item | merge-butler、ticket-watch、人工排障 | 是 | 回流 / 通知单点；账本 `~/.orca/runtime/<项目>/post-merge-followup.tsv` |
 | `scripts/notify.sh` | 通知标记与只读闸门（manual/failure pending、list/gate/clear/drop） | log/precheck、`scan-claim.sh`、Bot 通知 run prompt | 是 | notify / 通知闸门 |
 | `scripts/model-config.env` | 模型配置单一源（worker 的 `WORKER_AGENT`/`WORKER_MODEL`、bot/automation 期望模型） | `dispatch-once.sh`、`init-project.sh`、`runtime-health.sh --check` | 是 | 配置单一源 |
 | `scripts/stall-watch.sh` | 停滞巡检只读 watchdog：分状态阈值（600/600/900/600/900，`stall.conf`/env 覆盖）+ 票级 900s 冷却（唯一主人，账本 `stall-cooldown.tsv`）+ `STALL`/`DEFER`/`PAUSED`/`RECOVERED` 状态机 + 单实例守卫（残锁原子接管 / pid 不可读按占锁 rc=2 退出 / 仅无主锁不可建才 fail-open WARN）+ 卫生（idle 钳制、`anomalous_idle` 每票每 episode 限频落 `stall-anomalies.tsv`、注册表校验、自身错误落 `stall.log`）；由 `init-global.sh` 拉起，全局 `watcher 守护` automation 每 3 分钟补起 | launchd/nohup、人工 `--once`；调 `STALL_NOTIFY_CMD` | 是 | stall |
@@ -92,8 +94,9 @@ scripts/
 | `scripts/tests/test-scripts-index.sh` | 本 README 与 `scripts/`、`scripts/tests/` 索引防漂移：每个脚本在表里、表里路径都存在、无旧路径活引用 | `test-all.sh` / 人工 | 否 | 目录防漂移（item 96） |
 | `scripts/tests/test-scan-claim.sh` | `scan-claim.sh` 自检：effective 接线、禁用/manual、round/续期/身份/回收/并发/裸 release 护栏等 | `test-all.sh` / 人工 | 否 | 锁权威 |
 | `scripts/tests/test-scan-compare.sh` | `scan-compare.sh` 自检（临时项目仓 + 临时注册表 + 桩 `node`）：显式 CLI / `BOARD_CLI`、默认 slug 自动定位、`--plugin-slug` / `BOARD_PLUGIN_SLUG`、`--registry` / `BOARD_REGISTRY` 双生效、缺 CLI/缺 `board.ts` → exit 2、双源比对 rc 0/1、`--json`、脏工作树警告 | `test-all.sh` / 人工 | 否 | 工具 / effective |
-| `scripts/tests/test-ticket-watch.sh` | `ticket-watch.sh` 自检：路由/去重/抢锁/失败释放/env 清洗/pending-gate ALERT/常驻 | `test-all.sh` / 人工 | 否 | 触发 |
+| `scripts/tests/test-ticket-watch.sh` | `ticket-watch.sh` 自检：路由/去重/抢锁/失败释放/env 清洗/pending-gate ALERT/常驻/done 回流兜底与 `retry-pending`/解阻塞候选扫描与 `TICKET_WATCH_DONE_UNBLOCK`/失败隔离/结构断言 | `test-all.sh` / 人工 | 否 | 触发 |
 | `scripts/tests/test-ticket.sh` | `ticket.sh` 自检：端口化 status + round 快照 + 旧形式回归 + predicate parity | `test-all.sh` / 人工 | 否 | 状态机 |
+| `scripts/tests/test-post-merge-followup.sh` | `post-merge-followup.sh` 自检：判据 A/B/C、RUNTIME_TOOLS 单一来源、handoff 发送契约、去重账本与 pending 状态机、并发单飞、`retry-pending` | `test-all.sh` / 人工 | 否 | 回流 |
 | `scripts/tests/test-predicates.sh` | `predicates.sh` 自检：override `dev_wip` 解析 / 有效上限三元组（cap·source·pause）/ 全局上限默认不封顶 / 活跃 worker 分桶 / worker-list 降级与 in-progress 近似；既有函数语义回归 | `test-all.sh` / 人工 | 否 | 共享 predicate（dev 并发） |
 | `scripts/tests/test-bot-write-paths.sh` | 四个 Bot 端口写路径冒烟 + 阶段文件静态断言 | `test-all.sh` / 人工 | 否 | 状态机 / 写路径 |
 | `scripts/tests/test-dev-precheck.sh` | `dev-precheck.sh` 自检：DAG 门禁/本项目桶满员/override 上限优先/plan 回落四态/plan `0` 软满员/全局未设·设·0/unknown 与坏快照降级/claim-stale 兜底 | `test-all.sh` / 人工 | 否 | precheck |

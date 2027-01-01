@@ -40,6 +40,27 @@
 #   precheck，plan 的 dev_wip=0 被 watcher 旁路，派出了本应暂停的票）。
 #   pending-gate 按 TICKET_WATCH_GATE_RETRY_SECONDS（默认 60s）重试；等待超过
 #   TICKET_WATCH_GATE_ALERT_SECONDS（默认 900s）记一次 ALERT，不停止重试（item 92）。
+# - 票状态从非 done 变为 done（已提交、非首次 seed）时做两件互相独立的事，任一失败
+#   都只记日志、不阻止 status.tsv 落盘：
+#   ① 回流兜底：取票号、票面 **MR:** 链接（归一为 iid）与票面 done 提交 sha，调用
+#      post-merge-followup.sh notify --trigger watch --project <项目> --ticket <NN>
+#      [--mr <iid>] [--commit <sha>] --ticket-file <票文件>；发送/去重/去重账本只在
+#      post-merge-followup.sh
+#      （merge-butler 已发过时评估器返回 duplicate；失败留 pending，记 FOLLOWUP-WARN）。
+#   ② 解阻塞候选扫描：本轮有票变 done 且本轮尚未发生过 dev 路由
+#      触发时，用 ticket.sh next --local 找可派候选，找到则走既有 dev_gate + fire dev；
+#      闸门拦截或锁忙都记 pending-gate（key 为候选票路径 + ready-for-agent，由既有
+#      retry_gated 补触发）、无候选静默；不解析票面阻塞关系。
+#      TICKET_WATCH_DONE_UNBLOCK=0 一键关闭此项
+#      （默认开启），不影响第 ① 项。
+# - 每轮 pass() 调一次 post-merge-followup.sh retry-pending --project <项目> 处理到期的
+#   pending 行；无 pending/无到期行时静默（no-due 不写日志、不调 orca）。
+# - 日志行：FOLLOWUP ... / FOLLOWUP-WARN ... / DONE-UNBLOCK ... / DONE-UNBLOCK-WARN ...
+#   均走既有 log()。
+# - 相关环境变量：TICKET_WATCH_DONE_UNBLOCK（默认 1；0 关闭候选扫描）、
+#   TICKET_SH_BIN（覆盖 ticket.sh 路径；默认 <项目>/scripts/ticket.sh）、
+#   POST_MERGE_FOLLOWUP_BIN（覆盖评估器路径；默认同目录 post-merge-followup.sh）。
+# - 注意：修改本脚本后需 sync-runtime 并按本机项目配置逐个重启常驻 ticket-watch watcher 才生效。
 set -uo pipefail
 
 # watcher 永远不是 chat session：清掉从启动者继承的 session/handle 环境，
@@ -60,7 +81,7 @@ SPEC_AUTO=""
 CONF_DEFAULT_BRANCH=""
 
 usage() {
-  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -uo pipefail$/p' "$0" | sed -e '/^set -uo pipefail$/d' -e 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -109,8 +130,10 @@ if [ -n "$CONF_DEFAULT_BRANCH" ]; then
   export TICKET_DEFAULT_BRANCH="$CONF_DEFAULT_BRANCH"
 fi
 
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 SCAN_CLAIM="${SCAN_CLAIM_BIN:-$HOME/.orca/bin/scan-claim.sh}"
 DEV_PRECHECK="${DEV_PRECHECK_BIN:-$HOME/.orca/bin/dev-precheck.sh}"
+FOLLOWUP="${POST_MERGE_FOLLOWUP_BIN:-${TICKET_WATCH_FOLLOWUP_BIN:-$SELF_DIR/post-merge-followup.sh}}"
 STATE_ROOT="${TICKET_WATCH_STATE:-$HOME/.orca/ticket-watch}"
 KEY="$(basename "$PROJECT")-$(printf '%s' "$PROJECT" | cksum | awk '{print $1}')"
 STATE_DIR="$STATE_ROOT/$KEY"
@@ -187,6 +210,9 @@ gate_note() { # rel status
   fi
 }
 
+# 本轮是否已发生过 dev 路由触发（reset 在 pass() 开头；done 解阻塞扫描据此不重复派工）。
+ROUND_DEV_TRIGGERED=0
+
 # 每个 tick 先看 pending-gate：状态没再变且到重试间隔就再跑一次闸门，放行即补触发。
 retry_gated() {
   [ -f "$GATE_PENDING_FILE" ] || return 0
@@ -214,6 +240,7 @@ retry_gated() {
     route_out="$(route "$st")"
     bot="${route_out%%|*}"
     auto="${route_out#*|}"
+    [ "$bot" = dev ] && ROUND_DEV_TRIGGERED=1
     fire "$bot" "$auto" "$st" "$rel"
     rc=$?
     case "$rc" in
@@ -342,13 +369,164 @@ fire() {
   return 1
 }
 
+# 票号：文件名前缀优先（01-xxx.md），否则取首行 # NN。
+ticket_no_of() {
+  local f="$1" n
+  n="$(basename "$f" | sed -n -E 's/^([0-9]+).*/\1/p')"
+  if [ -z "$n" ]; then
+    n="$(sed -n -E 's/^#[[:space:]]*([0-9]+).*/\1/p' "$f" | head -n 1)"
+  fi
+  [ -n "$n" ] || { printf ''; return 0; }
+  printf '%02d' "$((10#$n))"
+}
+
+# 票面 **MR:** 链接归一为 iid（URL 的 pull/merge_requests/N、!N/#N 或纯数字）。
+mr_iid_of() {
+  local f="$1" line iid
+  line="$(grep -m1 -E '^\*\*MR:\*\*' "$f" 2>/dev/null | sed -E 's/^\*\*MR:\*\*[[:space:]]*//')"
+  [ -n "$line" ] || { printf ''; return 0; }
+  iid="$(printf '%s' "$line" | sed -n -E 's#.*(pull|merge_requests)/([0-9]+).*#\2#p')"
+  [ -n "$iid" ] || iid="$(printf '%s' "$line" | sed -n -E 's/.*[!#]([0-9]+).*/\1/p')"
+  [ -n "$iid" ] || iid="$(printf '%s' "$line" | sed -n -E 's/^[[:space:]]*([0-9]+)[[:space:]]*$/\1/p')"
+  printf '%s' "$iid"
+}
+
+# 票面 done 提交 sha：最后一次改动该票文件的提交（无 git / 未提交时为空）。
+done_commit_of() {
+  local rel="$1" sha=""
+  sha="$(git -C "$PROJECT" log -1 --format=%H -- "$rel" 2>/dev/null)"
+  case "$sha" in *[!0-9a-f]*) sha="" ;; esac
+  printf '%s' "$sha"
+}
+
+# done 事件 ①：回流兜底。只调用评估器 notify（发送/去重/重试都在 post-merge-followup.sh）。
+# 任何失败只记 FOLLOWUP-WARN，不改变 status.tsv 落盘。
+followup_done_notify() {
+  local f="$1" rel="$2" no mr sha out rc followup reason first
+  no="$(ticket_no_of "$f")"
+  if [ -z "$no" ]; then
+    log "FOLLOWUP-WARN notify ${rel#*/}：无法从票文件推出票号"
+    return 0
+  fi
+  if [ ! -x "$FOLLOWUP" ]; then
+    log "FOLLOWUP-WARN notify ${rel#*/}：评估器不可执行（${FOLLOWUP}）；handoff 发送与去重只在 post-merge-followup.sh"
+    return 0
+  fi
+  mr="$(mr_iid_of "$f")"
+  sha="$(done_commit_of "$rel")"
+  set -- notify --trigger watch --project "$PROJECT" --ticket "$no"
+  [ -n "$mr" ] && set -- "$@" --mr "$mr"
+  [ -n "$sha" ] && set -- "$@" --commit "$sha"
+  set -- "$@" --ticket-file "$f"
+  out="$("$FOLLOWUP" "$@" 2>&1)"
+  rc=$?
+  followup="$(printf '%s\n' "$out" | sed -n 's/^followup=//p' | head -n 1)"
+  reason="$(printf '%s\n' "$out" | sed -n 's/^reason=//p' | head -n 1)"
+  if [ "$rc" -ne 0 ]; then
+    first="$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/p' | head -n 1)"
+    log "FOLLOWUP-WARN notify ${rel#*/}：评估器退出 ${rc}${first:+：${first}}"
+    return 0
+  fi
+  case "$followup" in
+    pending|error)
+      first="$(printf '%s\n' "$out" | grep -m1 -E '^(warn=|ALERT )' || true)"
+      log "FOLLOWUP-WARN notify ${rel#*/}：followup=${followup} reason=${reason:--}${first:+；${first}}"
+      ;;
+    *)
+      log "FOLLOWUP notify ${rel#*/}：followup=${followup:-unknown} reason=${reason:--}"
+      ;;
+  esac
+  return 0
+}
+
+# 每轮 pass 调一次 retry-pending 处理到期 pending 行；no-due 静默，不刷额外日志。
+followup_retry_pending() {
+  local out rc first summary
+  if [ ! -x "$FOLLOWUP" ]; then
+    log "FOLLOWUP-WARN retry-pending：评估器不可执行（${FOLLOWUP}）"
+    return 0
+  fi
+  out="$("$FOLLOWUP" retry-pending --project "$PROJECT" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    first="$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/p' | head -n 1)"
+    log "FOLLOWUP-WARN retry-pending：评估器退出 ${rc}${first:+：${first}}"
+    return 0
+  fi
+  [ -n "$out" ] || return 0
+  if printf '%s\n' "$out" | grep -q '^followup=noop$' && printf '%s\n' "$out" | grep -q '^reason=no-due$'; then
+    return 0
+  fi
+  summary="$(printf '%s\n' "$out" | grep -E '^(followup=|reason=|state=|ALERT |warn=)' | head -n 3 | tr '\n' ' ' | sed -E 's/[[:space:]]+$//')"
+  [ -n "$summary" ] || summary="$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/p' | head -n 1)"
+  case "$summary" in
+    *followup=pending*|*followup=error*|*ALERT*|*warn=*)
+      log "FOLLOWUP-WARN retry-pending：${summary}" ;;
+    *)
+      log "FOLLOWUP retry-pending：${summary}" ;;
+  esac
+  return 0
+}
+
+# done 事件 ②：本轮有票变 done 且尚无 dev 路由触发时，
+# 通过 ticket.sh next --local 找可派候选，走既有 dev_gate + fire dev。
+# 不解析票面阻塞关系；无候选静默；TICKET_WATCH_DONE_UNBLOCK=0 关闭。
+done_unblock_scan() {
+  local unblock="${TICKET_WATCH_DONE_UNBLOCK:-1}" tsh dir out rc cand="" rel
+  [ "$unblock" = "0" ] && return 0
+  tsh="${TICKET_SH_BIN:-$PROJECT/scripts/ticket.sh}"
+  if [ ! -x "$tsh" ] && [ -x "$SELF_DIR/ticket.sh" ]; then
+    tsh="$SELF_DIR/ticket.sh"
+  fi
+  if [ ! -x "$tsh" ]; then
+    log "DONE-UNBLOCK-WARN 候选扫描跳过：ticket.sh 不可执行（${tsh}）"
+    return 0
+  fi
+  shopt -s nullglob
+  for dir in "$PROJECT"/.scratch/*/issues; do
+    [ -d "$dir" ] || continue
+    out="$("$tsh" next --local "$dir" 2>/dev/null)"
+    rc=$?
+    case "$rc" in
+      0)
+        cand="$(printf '%s\n' "$out" | awk '/^path: /{print substr($0,7); exit}')"
+        if [ -n "$cand" ]; then break; fi
+        ;;
+      3) ;;
+      *)
+        log "DONE-UNBLOCK-WARN ticket.sh next ${dir#*/} 退出 ${rc}，跳过该目录"
+        ;;
+    esac
+  done
+  shopt -u nullglob
+  [ -n "$cand" ] || return 0
+  case "$cand" in
+    "$PROJECT"/*) rel="${cand#$PROJECT/}" ;;
+    *) rel="$cand" ;;
+  esac
+  log "DONE-UNBLOCK 候选 ${rel#*/}（done 解除阻塞）"
+  fire dev "$DEV_AUTO" ready-for-agent "$rel"
+  rc=$?
+  case "$rc" in
+    0) log "DONE-UNBLOCK triggered dev for ${rel#*/}" ;;
+    2)
+      log "DONE-UNBLOCK 锁忙：候选 ${rel#*/} 记 pending-gate，下一轮重试"
+      gate_note "$rel" "ready-for-agent"
+      ;;
+    3) gate_note "$rel" "ready-for-agent" ;;
+    *) log "DONE-UNBLOCK-WARN trigger dev for ${rel#*/} 失败（rc=${rc}）" ;;
+  esac
+  return 0
+}
+
 pass() {
   checkout_is_default || return 0
+  ROUND_DEV_TRIGGERED=0
   retry_gated
 
   local snapshot="$STATE_FILE.$$"
   : > "$snapshot"
-  local seeded=0 fired=0 rel st prev route_out bot auto fire_rc
+  local seeded=0 fired=0 rel st prev route_out bot auto fire_rc done_seen=0
 
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -373,6 +551,18 @@ pass() {
     fi
     [ "$prev" = "$st" ] && { printf '%s\t%s\n' "$rel" "$st" >> "$snapshot"; continue; }
 
+    if [ "$st" = "done" ]; then
+      done_seen=1
+      if [ "$DRY_RUN" = 1 ]; then
+        log "[dry] FOLLOWUP would notify ${rel#*/}"
+      else
+        followup_done_notify "$f" "$rel"
+      fi
+      defer_clear "$rel"
+      printf '%s\t%s\n' "$rel" "$st" >> "$snapshot"
+      continue
+    fi
+
     route_out="$(route "$st")"
     if [ -z "$route_out" ]; then
       defer_clear "$rel"
@@ -381,6 +571,7 @@ pass() {
     fi
     bot="${route_out%%|*}"
     auto="${route_out#*|}"
+    [ "$bot" = dev ] && ROUND_DEV_TRIGGERED=1
 
     fire "$bot" "$auto" "$st" "$rel"
     fire_rc=$?
@@ -409,6 +600,13 @@ pass() {
   done < <(find "$PROJECT/.scratch" -path '*/issues/*.md' -type f 2>/dev/null | sort)
 
   mv "$snapshot" "$STATE_FILE"
+
+  if [ "$DRY_RUN" != 1 ]; then
+    followup_retry_pending
+    if [ "$done_seen" -eq 1 ] && [ "$ROUND_DEV_TRIGGERED" -eq 0 ]; then
+      done_unblock_scan
+    fi
+  fi
 
   if [ ! -f "$STATE_DIR/.seeded" ]; then
     : > "$STATE_DIR/.seeded"

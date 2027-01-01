@@ -46,6 +46,10 @@ case "${1:-} ${2:-}" in
     echo '{"ok":true,"result":{"workers":[]}}'
     exit 0
     ;;
+  "bot item")
+    echo '{"ok":true,"result":{"items":[]}}'
+    exit 0
+    ;;
 esac
 echo "stub orca: unexpected args: $*" >&2
 exit 9
@@ -77,6 +81,40 @@ cat > "$STUB_BIN/ticket.sh" <<'STUB'
 exit 0
 STUB
 
+# 桩：ticket.sh next（done 解阻塞候选扫描）——按环境变量输出候选路径/退出码并记录调用。
+cat > "$STUB_BIN/ticket-next.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_TICKET_NEXT_CALLS"
+rc="${STUB_TICKET_NEXT_EXIT:-3}"
+if [ "$rc" -eq 0 ]; then
+  printf 'ticket: 02\ntitle: candidate\nsource: local\npath: %s\n' "$STUB_TICKET_NEXT_PATH"
+fi
+exit "$rc"
+STUB
+
+# 桩：post-merge-followup.sh（评估器）——记录子命令/参数，按环境变量控制结果/失败。
+cat > "$STUB_BIN/pmf-stub.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_PMF_CALLS"
+case "${1:-}" in
+  notify)
+    if [ "${STUB_PMF_NOTIFY_FAIL:-0}" = 1 ]; then echo "notify boom" >&2; exit 1; fi
+    printf 'followup=%s\nreason=-\nproject=demo\n' "${STUB_PMF_NOTIFY_RESULT:-noop}"
+    exit 0
+    ;;
+  retry-pending)
+    if [ "${STUB_PMF_RETRY_FAIL:-0}" = 1 ]; then echo "retry boom" >&2; exit 1; fi
+    case "${STUB_PMF_RETRY_MODE:-noop}" in
+      due) printf 'followup=sent\nreason=-\nproject=demo\nprocessed=1\n' ;;
+      pending) printf 'followup=pending\nreason=send-failed\nwarn=WARN: send failed\n' ;;
+      noop) printf 'followup=noop\nreason=no-due\nproject=demo\nprocessed=0\n' ;;
+    esac
+    exit 0
+    ;;
+esac
+exit 9
+STUB
+
 # 桩：dev-precheck 拦截（模拟 plan dev_wip=0 这类闸门不放行）
 cat > "$STUB_BIN/dev-precheck-blocked.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -85,8 +123,17 @@ echo "跳过：本项目 in-progress 0 ≥ dev_wip 0" >&2
 exit 1
 STUB
 
+cat > "$STUB_BIN/dev-precheck-lock-busy.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "gate-lock-busy $*" >> "$STUB_GATE_CALLS"
+echo "跳过：锁在别人手里" >&2
+exit 1
+STUB
+
 chmod +x "$STUB_BIN/orca" "$STUB_BIN/scan-claim.sh" "$STUB_BIN/ticket.sh" \
-  "$STUB_BIN/dev-precheck-ok.sh" "$STUB_BIN/dev-precheck-blocked.sh"
+  "$STUB_BIN/ticket-next.sh" "$STUB_BIN/pmf-stub.sh" \
+  "$STUB_BIN/dev-precheck-ok.sh" "$STUB_BIN/dev-precheck-blocked.sh" \
+  "$STUB_BIN/dev-precheck-lock-busy.sh"
 export PATH="$STUB_BIN:$PATH"
 
 PASS=0
@@ -125,7 +172,12 @@ EOF
   : > "$STUB_ENV_LOG"; : > "$STUB_PREFIRE_LOG"
   export DEV_PRECHECK_BIN="$STUB_BIN/dev-precheck-ok.sh" STUB_GATE_CALLS="$dir/gate-calls"
   : > "$STUB_GATE_CALLS"
-  unset STUB_CLAIM_EXIT STUB_ORCA_EXIT PORTFOLIO_DIR PORTFOLIO_PLAN ORCA_BOT_PROJECTS TICKET_SH_BIN
+  export STUB_PMF_CALLS="$dir/pmf-calls" STUB_TICKET_NEXT_CALLS="$dir/ticket-next-calls"
+  : > "$STUB_PMF_CALLS"; : > "$STUB_TICKET_NEXT_CALLS"
+  export POST_MERGE_FOLLOWUP_BIN="$STUB_BIN/pmf-stub.sh" TICKET_SH_BIN="$STUB_BIN/ticket-next.sh"
+  unset STUB_CLAIM_EXIT STUB_ORCA_EXIT PORTFOLIO_DIR PORTFOLIO_PLAN ORCA_BOT_PROJECTS
+  unset STUB_PMF_NOTIFY_FAIL STUB_PMF_NOTIFY_RESULT STUB_PMF_RETRY_FAIL STUB_PMF_RETRY_MODE
+  unset STUB_TICKET_NEXT_EXIT STUB_TICKET_NEXT_PATH TICKET_WATCH_DONE_UNBLOCK
   unset TICKET_WATCH_GATE_RETRY_SECONDS TICKET_WATCH_GATE_ALERT_SECONDS TICKET_DEFAULT_BRANCH
   [ "$VERBOSE" = 1 ] && printf '\n--- %s ---\n' "$CASE"
 }
@@ -133,6 +185,43 @@ EOF
 # ticket <文件名> <状态>
 ticket() {
   printf '# %s\n\n**Status:** %s\n' "$1" "$2" > "$P/.scratch/demo/issues/$1.md"
+}
+
+# ticket_mr <文件名> <状态> <MR 行值>
+ticket_mr() {
+  {
+    printf '# %s\n\n**Status:** %s\n' "$1" "$2"
+    [ -n "${3:-}" ] && printf '**MR:** %s\n' "$3"
+  } > "$P/.scratch/demo/issues/$1.md"
+}
+
+# 在夹具项目里建 git 仓库（main 分支），用于已提交票/拿 done 提交 sha。
+init_git_main() {
+  git -C "$P" init -q -b main
+  git -C "$P" config user.email test@example.com
+  git -C "$P" config user.name "ticket-watch test"
+  git -C "$P" config commit.gpgsign false
+  git -C "$P" commit --allow-empty -q -m init
+}
+
+commit_all() {
+  git -C "$P" add -A
+  git -C "$P" commit -q -m "$1"
+}
+
+pmf_calls() { tr '\n' '|' < "$STUB_PMF_CALLS"; }
+pmf_notify_count() { grep -c '^notify ' "$STUB_PMF_CALLS" 2>/dev/null || true; }
+pmf_retry_count() { grep -c '^retry-pending ' "$STUB_PMF_CALLS" 2>/dev/null || true; }
+ticket_next_calls() { tr '\n' '|' < "$STUB_TICKET_NEXT_CALLS"; }
+
+expect_pmf() { # <期望包含的子串> <说明>
+  if printf '%s' "$(pmf_calls)" | grep -qF -- "$1"; then ok "$2"; else bad "$2" "评估器调用里没有 [$1]：$(pmf_calls)"; fi
+}
+expect_no_pmf() {
+  if printf '%s' "$(pmf_calls)" | grep -qF -- "$1"; then bad "$2" "评估器调用里意外出现 [$1]：$(pmf_calls)"; else ok "$2"; fi
+}
+expect_status() { # <rel> <status> <说明>
+  if awk -F'\t' -v k="$1" -v s="$2" '$1==k && $2==s{f=1} END{exit !f}' "$S"/*/status.tsv 2>/dev/null; then ok "$3"; else bad "$3" "$(cat "$S"/*/status.tsv 2>/dev/null)"; fi
 }
 
 run_once() {
@@ -513,6 +602,274 @@ OUT="$(run_once)"
 expect_calls 'claim review run review-auto ' 'review 路由不经 dev 闸门'
 expect_out 'triggered review' 'review 照常触发'
 unset DEV_PRECHECK_BIN PORTFOLIO_DIR PORTFOLIO_PLAN ORCA_BOT_PROJECTS TICKET_SH_BIN
+
+# ---------------------------------------------------------------------------
+section '16. done 兜底回流：notify --trigger watch + retry-pending 每轮'
+new_case 'done-followup-mr'
+init_git_main
+ticket_mr 01-a ready-to-merge 'https://github.com/example/demo/pull/42'
+commit_all 'ready'
+OUT="$(run_once)"
+expect_no_pmf 'notify ' 'seed 不调 notify'
+expect_pmf "retry-pending --project $P" '每轮 pass 调 retry-pending'
+expect_no_out 'FOLLOWUP' 'no-due 时无额外 FOLLOWUP 日志'
+ticket_mr 01-a done 'https://github.com/example/demo/pull/42'
+commit_all 'done'
+DONE_SHA="$(git -C "$P" rev-parse HEAD)"
+OUT="$(run_once)"
+expect_out 'FOLLOWUP notify ' 'done 事件写 FOLLOWUP 日志'
+expect_pmf "notify --trigger watch --project $P --ticket 01 --mr 42 --commit $DONE_SHA" '票面 MR 链接取 iid；notify 带 --trigger watch/--mr/--commit done sha'
+expect_status '.scratch/demo/issues/01-a.md' done 'status.tsv 落盘为 done'
+if [ "$(pmf_notify_count)" = 1 ]; then ok 'notify 只调用一次'; else bad 'notify 只调用一次' "$(pmf_calls)"; fi
+OUT="$(run_once)"
+if [ "$(pmf_notify_count)" = 1 ]; then ok '重复轮次不重复处理同一 done'; else bad '重复轮次不重复处理同一 done' "$(pmf_calls)"; fi
+
+new_case 'done-followup-commit'
+init_git_main
+ticket 01-a ready-to-merge
+commit_all 'ready'
+run_once >/dev/null
+ticket 01-a done
+commit_all 'done'
+DONE_SHA="$(git -C "$P" rev-parse HEAD)"
+OUT="$(run_once)"
+expect_pmf "notify --trigger watch --project $P --ticket 01 --commit $DONE_SHA" '票面无 MR 链接时用 done 提交 sha 作 --commit'
+expect_no_pmf '--mr ' '票面无 MR 链接时不传 --mr'
+
+new_case 'done-followup-same-ticket-cross-feature'
+init_git_main
+mkdir -p "$P/.scratch/other/issues"
+# 另一张同票号 01-*.md：mtime 更新、无 **Post-merge:** 标记，且带 MR 链接（选错会解析出错误 mr_token）
+cat > "$P/.scratch/other/issues/01-other.md" <<'EOF'
+# 01: other
+
+**Status:** done
+
+**MR:** https://github.com/example/demo/pull/99
+EOF
+ticket 01-real ready-to-merge
+commit_all 'ready'
+run_once >/dev/null
+: > "$STUB_PMF_CALLS"
+cat > "$P/.scratch/demo/issues/01-real.md" <<'EOF'
+# 01: real
+
+**Status:** done
+
+**Post-merge:** 按票面验收清单执行
+EOF
+commit_all 'done'
+DONE_SHA="$(git -C "$P" rev-parse HEAD)"
+touch -t 203001010000 "$P/.scratch/other/issues/01-other.md"
+REAL_TICKET_RAW="$P/.scratch/demo/issues/01-real.md"
+REAL_TICKET="$(cd "$P/.scratch/demo/issues" && pwd)/01-real.md"
+OTHER_TICKET="$(cd "$P/.scratch/other/issues" && pwd)/01-other.md"
+OUT="$(run_once)"
+expect_pmf "notify --trigger watch --project $P --ticket 01 --commit $DONE_SHA --ticket-file $REAL_TICKET_RAW" '同票号跨目录：notify 带 --ticket-file 指向真实 done 票'
+expect_no_pmf '--mr ' '手工合并路径（无 **MR:**）不传 --mr'
+# 用 watcher 实际记录的 notify 参数换成 evaluate 跑真实评估器：命中真实 done 票 + mr_token=commit:<sha>
+mkdir -p "$P/scripts"
+printf '#!/usr/bin/env bash\necho "汇总：更新 0，一致 1，缺失 0，不一致 0"\nexit 0\n' > "$P/scripts/sync-runtime.sh"
+EVAL_ARGS="$(grep '^notify ' "$STUB_PMF_CALLS" | head -1 | sed 's/^notify //')"
+OUT_REAL="$(eval "bash \"$ROOT/scripts/post-merge-followup.sh\" evaluate $EVAL_ARGS" 2>&1)"
+if printf '%s\n' "$OUT_REAL" | grep -Fqx -- "ticket_file=$REAL_TICKET"; then ok '评估器命中真实 done 票（不是 mtime 更新的同名票）'; else bad '评估器命中真实 done 票（不是 mtime 更新的同名票）' "$OUT_REAL"; fi
+if printf '%s\n' "$OUT_REAL" | grep -Fqx -- "mr_token=commit:$DONE_SHA"; then ok '手工合并路径 mr_token=commit:<done sha>'; else bad '手工合并路径 mr_token=commit:<done sha>' "$OUT_REAL"; fi
+if printf '%s\n' "$OUT_REAL" | grep -Fqx -- 'hit_b=true'; then ok '真实 done 票判据 B 命中'; else bad '真实 done 票判据 B 命中' "$OUT_REAL"; fi
+# 反证：不传 --ticket-file 时评估器按 mtime 选中另一张 01-*.md，hit_b=false
+OUT_WRONG="$(bash "$ROOT/scripts/post-merge-followup.sh" evaluate --project "$P" --ticket 01 --commit "$DONE_SHA" 2>&1)"
+if printf '%s\n' "$OUT_WRONG" | grep -Fqx -- "ticket_file=$OTHER_TICKET" && printf '%s\n' "$OUT_WRONG" | grep -Fqx -- 'hit_b=false'; then ok '反证：不传 --ticket-file 会选中 mtime 更新的同名票并误判 hit_b'; else bad '反证：不传 --ticket-file 会选中 mtime 更新的同名票并误判 hit_b' "$OUT_WRONG"; fi
+
+new_case 'seed-done'
+ticket_mr 01-a done 'https://github.com/example/demo/pull/42'
+ticket 02-b ready-for-agent
+export STUB_TICKET_NEXT_EXIT=0 STUB_TICKET_NEXT_PATH="$P/.scratch/demo/issues/02-b.md"
+OUT="$(run_once)"
+expect_no_pmf 'notify ' '首次 seed 已是 done：不调评估器 notify'
+expect_no_out 'DONE-UNBLOCK' '首次 seed 已是 done：不触发候选扫描'
+if [ ! -s "$STUB_TICKET_NEXT_CALLS" ]; then ok 'seed done 不调 ticket.sh next'; else bad 'seed done 不调 ticket.sh next' "$(ticket_next_calls)"; fi
+expect_no_calls 'seed done 不触发 dev'
+OUT="$(run_once)"
+if [ "$(pmf_notify_count)" = 0 ]; then ok 'seed done 后续轮也不补 notify'; else bad 'seed done 后续轮也不补 notify' "$(pmf_calls)"; fi
+
+new_case 'done-followup-fail-isolation'
+init_git_main
+ticket_mr 01-a ready-to-merge 'https://github.com/example/demo/pull/42'
+ticket 02-b ready-for-agent
+commit_all 'ready'
+run_once >/dev/null
+ticket_mr 01-a done 'https://github.com/example/demo/pull/42'
+commit_all 'done'
+export STUB_PMF_NOTIFY_FAIL=1 STUB_TICKET_NEXT_EXIT=0 STUB_TICKET_NEXT_PATH="$P/.scratch/demo/issues/02-b.md"
+OUT="$(run_once)"
+expect_out 'FOLLOWUP-WARN notify ' '评估器失败记 FOLLOWUP-WARN'
+expect_out 'DONE-UNBLOCK ' '兜底失败不阻止候选扫描'
+expect_calls 'run dev-auto ' '候选扫描仍触发 dev'
+expect_status '.scratch/demo/issues/01-a.md' done '评估器失败仍落盘 done'
+: > "$C"
+OUT="$(run_once)"
+if [ "$(pmf_notify_count)" = 1 ]; then ok '失败后下一轮不重复该 done 事件'; else bad '失败后下一轮不重复该 done 事件' "$(pmf_calls)"; fi
+expect_no_out 'DONE-UNBLOCK' '后续轮不重复候选扫描'
+
+new_case 'done-unblock-fail-isolation'
+ticket_mr 01-a ready-to-merge 'https://github.com/example/demo/pull/42'
+run_once >/dev/null
+ticket_mr 01-a done 'https://github.com/example/demo/pull/42'
+export STUB_PMF_NOTIFY_RESULT=sent STUB_TICKET_NEXT_EXIT=2
+OUT="$(run_once)"
+expect_out 'FOLLOWUP notify .*followup=sent' '候选扫描失败不阻止兜底'
+expect_out 'DONE-UNBLOCK-WARN ' '候选扫描失败记 DONE-UNBLOCK-WARN'
+expect_no_calls '候选扫描失败不触发 dev'
+expect_status '.scratch/demo/issues/01-a.md' done '候选扫描失败仍落盘 done'
+
+new_case 'retry-pending-due'
+ticket 01-a in-review
+export STUB_PMF_RETRY_MODE=due
+OUT="$(run_once)"
+expect_pmf "retry-pending --project $P" '每轮调 retry-pending'
+expect_out 'FOLLOWUP retry-pending' '到期行重试写 FOLLOWUP 日志'
+OUT="$(run_once)"
+if [ "$(pmf_retry_count)" = 2 ]; then ok '每轮各调一次 retry-pending'; else bad '每轮各调一次 retry-pending' "$(pmf_calls)"; fi
+
+new_case 'retry-pending-fail'
+ticket 01-a in-review
+export STUB_PMF_RETRY_FAIL=1
+OUT="$(run_once)"
+expect_out 'FOLLOWUP-WARN retry-pending' 'retry-pending 失败记 FOLLOWUP-WARN'
+expect_status '.scratch/demo/issues/01-a.md' in-review 'retry-pending 失败不影响 status.tsv 落盘'
+
+# ---------------------------------------------------------------------------
+section '17. done 解阻塞候选扫描'
+new_case 'done-unblock-basic'
+ticket 01-a ready-to-merge
+ticket 02-b ready-for-agent
+run_once >/dev/null
+ticket 01-a done
+export STUB_TICKET_NEXT_EXIT=0 STUB_TICKET_NEXT_PATH="$P/.scratch/demo/issues/02-b.md"
+OUT="$(run_once)"
+expect_out 'DONE-UNBLOCK ' 'done 轮触发候选扫描'
+expect_out 'triggered dev' '候选走 dev_gate + fire dev'
+expect_calls 'run dev-auto ' '候选触发 dev automation'
+if printf '%s' "$(ticket_next_calls)" | grep -qF "next --local $P/.scratch/demo/issues"; then ok '用 ticket.sh next --local 扫描'; else bad '用 ticket.sh next --local 扫描' "$(ticket_next_calls)"; fi
+expect_pmf "notify --trigger watch --project $P --ticket 01" 'done 轮同时调回流兜底'
+expect_status '.scratch/demo/issues/01-a.md' done 'done 事件 status 落盘'
+: > "$C"; : > "$STUB_TICKET_NEXT_CALLS"
+OUT="$(run_once)"
+expect_no_out 'DONE-UNBLOCK' '后续轮不重复候选扫描'
+if [ ! -s "$STUB_TICKET_NEXT_CALLS" ]; then ok '后续轮不调 ticket.sh next'; else bad '后续轮不调 ticket.sh next' "$(ticket_next_calls)"; fi
+expect_no_calls '后续轮不重复触发'
+
+new_case 'done-unblock-off'
+ticket 01-a ready-to-merge
+ticket 02-b ready-for-agent
+run_once >/dev/null
+ticket 01-a done
+export TICKET_WATCH_DONE_UNBLOCK=0 STUB_TICKET_NEXT_EXIT=0 STUB_TICKET_NEXT_PATH="$P/.scratch/demo/issues/02-b.md"
+OUT="$(run_once)"
+expect_no_out 'DONE-UNBLOCK' 'TICKET_WATCH_DONE_UNBLOCK=0 关闭候选扫描'
+if [ ! -s "$STUB_TICKET_NEXT_CALLS" ]; then ok '关闭时不调 ticket.sh next'; else bad '关闭时不调 ticket.sh next' "$(ticket_next_calls)"; fi
+expect_no_calls '关闭时不触发 dev'
+expect_pmf "notify --trigger watch --project $P --ticket 01" '关闭不影响回流兜底'
+expect_pmf "retry-pending --project $P" '关闭不影响 retry-pending'
+
+new_case 'done-unblock-none'
+ticket 01-a ready-to-merge
+ticket 02-b ready-for-agent
+run_once >/dev/null
+ticket 01-a done
+export STUB_TICKET_NEXT_EXIT=3
+OUT="$(run_once)"
+expect_no_out 'DONE-UNBLOCK' '无候选静默'
+expect_no_out 'gate-skip' '无候选不刷 gate-skip'
+if [ ! -s "$S"/*/pending-gate.tsv ]; then ok '无候选不写 pending-gate'; else bad '无候选不写 pending-gate' "$(cat "$S"/*/pending-gate.tsv 2>/dev/null)"; fi
+if [ ! -s "$STUB_GATE_CALLS" ]; then ok '无候选不调 precheck'; else bad '无候选不调 precheck' "$(cat "$STUB_GATE_CALLS")"; fi
+expect_no_calls '无候选不触发 dev'
+
+new_case 'done-unblock-gate'
+ticket 01-a ready-to-merge
+ticket 02-b ready-for-agent
+run_once >/dev/null
+ticket 01-a done
+export STUB_TICKET_NEXT_EXIT=0 STUB_TICKET_NEXT_PATH="$P/.scratch/demo/issues/02-b.md"
+export DEV_PRECHECK_BIN="$STUB_BIN/dev-precheck-blocked.sh"
+OUT="$(run_once)"
+expect_out 'DONE-UNBLOCK ' '候选被闸门拦截也记录 DONE-UNBLOCK'
+expect_out 'gate-skip dev for demo/issues/02-b\.md' '候选闸门拦截记 gate-skip'
+expect_no_calls '闸门拦截不触发 dev'
+if awk -F'\t' '$1==".scratch/demo/issues/02-b.md" && $2=="ready-for-agent"{f=1} END{exit !f}' "$S"/*/pending-gate.tsv 2>/dev/null; then ok 'pending-gate key 为候选票路径 + ready-for-agent'; else bad 'pending-gate key 为候选票路径 + ready-for-agent' "$(cat "$S"/*/pending-gate.tsv 2>/dev/null)"; fi
+export TICKET_WATCH_GATE_RETRY_SECONDS=0 DEV_PRECHECK_BIN="$STUB_BIN/dev-precheck-ok.sh"
+: > "$C"
+OUT="$(run_once)"
+expect_out 'gate 恢复：补触发 demo/issues/02-b\.md' '条件恢复后补触发候选'
+expect_calls 'run dev-auto ' '恢复后触发 dev'
+if [ ! -s "$S"/*/pending-gate.tsv ]; then ok '恢复后 pending-gate 清空'; else bad '恢复后 pending-gate 清空' "$(cat "$S"/*/pending-gate.tsv 2>/dev/null)"; fi
+unset TICKET_WATCH_GATE_RETRY_SECONDS DEV_PRECHECK_BIN
+
+new_case 'done-unblock-lock-retry'
+ticket 01-a ready-to-merge
+ticket 02-b ready-for-agent
+run_once >/dev/null
+ticket 01-a done
+export STUB_TICKET_NEXT_EXIT=0 STUB_TICKET_NEXT_PATH="$P/.scratch/demo/issues/02-b.md"
+export DEV_PRECHECK_BIN="$STUB_BIN/dev-precheck-lock-busy.sh"
+OUT="$(run_once)"
+expect_out 'DONE-UNBLOCK ' 'done 轮候选扫描遇到 dev 锁忙仍记录 DONE-UNBLOCK'
+expect_out 'gate-skip dev for demo/issues/02-b\.md：跳过：锁在别人手里' '锁忙走既有闸门拦截路径'
+expect_no_calls '锁忙当轮不触发 dev'
+if awk -F'\t' '$1==".scratch/demo/issues/02-b.md" && $2=="ready-for-agent"{f=1} END{exit !f}' "$S"/*/pending-gate.tsv 2>/dev/null; then ok '锁忙记录可重试的 pending-gate 条目'; else bad '锁忙记录可重试的 pending-gate 条目' "$(cat "$S"/*/pending-gate.tsv 2>/dev/null)"; fi
+if [ ! -s "$S"/*/pending.tsv ]; then ok '锁忙不再写无重试消费者的 pending.tsv'; else bad '锁忙不再写无重试消费者的 pending.tsv' "$(cat "$S"/*/pending.tsv 2>/dev/null)"; fi
+# 下一轮锁释放：由既有 retry_gated 补触发一次
+export TICKET_WATCH_GATE_RETRY_SECONDS=0 DEV_PRECHECK_BIN="$STUB_BIN/dev-precheck-ok.sh"
+: > "$C"
+OUT="$(run_once)"
+expect_out 'gate 恢复：补触发 demo/issues/02-b\.md' '锁释放后由既有重试路径补触发候选'
+expect_calls 'run dev-auto ' '补触发 dev automation 一次'
+if [ ! -s "$S"/*/pending-gate.tsv ]; then ok '补触发后 pending-gate 清空'; else bad '补触发后 pending-gate 清空' "$(cat "$S"/*/pending-gate.tsv 2>/dev/null)"; fi
+# 再下一轮不重复
+: > "$C"
+OUT="$(run_once)"
+expect_no_calls '补触发之后不重复触发'
+expect_no_out 'DONE-UNBLOCK' '补触发之后不重复候选扫描'
+if [ ! -s "$S"/*/pending-gate.tsv ] && [ ! -s "$S"/*/pending.tsv ]; then ok '补触发之后无残留 pending/pending-gate'; else bad '补触发之后无残留 pending/pending-gate' "$(cat "$S"/*/pending*.tsv 2>/dev/null)"; fi
+unset TICKET_WATCH_GATE_RETRY_SECONDS DEV_PRECHECK_BIN
+# 结构断言：done_unblock_scan 的 rc=2 也复用 gate_note，不再 defer_note
+UNBLOCK_BODY="$(sed -n '/^done_unblock_scan()/,/^}/p' "$WATCH")"
+if printf '%s\n' "$UNBLOCK_BODY" | grep -q 'defer_note'; then bad 'done_unblock_scan 不再写 pending.tsv defer' '仍调用 defer_note'; else ok 'done_unblock_scan 不再写 pending.tsv defer'; fi
+if printf '%s\n' "$UNBLOCK_BODY" | awk '/^[[:space:]]*2\)/{in2=1; next} in2 && /gate_note "\$rel" "ready-for-agent"/{ok=1} in2 && /^[[:space:]]*;;/{in2=0} END{exit !ok}'; then ok 'done_unblock_scan rc=2 复用 gate_note ready-for-agent'; else bad 'done_unblock_scan rc=2 复用 gate_note ready-for-agent' "$UNBLOCK_BODY"; fi
+
+new_case 'done-unblock-same-round-dev'
+ticket 01-a ready-to-merge
+ticket 02-b in-review
+ticket 03-c ready-for-agent
+run_once >/dev/null
+ticket 01-a done
+ticket 02-b ready-for-agent
+export STUB_TICKET_NEXT_EXIT=0 STUB_TICKET_NEXT_PATH="$P/.scratch/demo/issues/03-c.md"
+OUT="$(run_once)"
+expect_out 'triggered dev' '同轮 dev 路由照常触发'
+if [ ! -s "$STUB_TICKET_NEXT_CALLS" ]; then ok '同轮已有 dev 路由触发时不调 ticket.sh next'; else bad '同轮已有 dev 路由触发时不调 ticket.sh next' "$(ticket_next_calls)"; fi
+expect_calls 'run dev-auto ' '同轮只触发一次 dev'
+
+new_case 'done-unblock-real-ticket'
+init_git_main
+printf '# 01: fix\n\n**Status:** ready-to-merge\n\n## 验收\n\n- [x] done\n' > "$P/.scratch/demo/issues/01-a.md"
+printf '# 02: blocked\n\n**Status:** ready-for-agent\n\n**Blocked by:** 01\n\n## 验收\n\n- [ ] todo\n' > "$P/.scratch/demo/issues/02-b.md"
+commit_all 'ready'
+run_once >/dev/null
+printf '# 01: fix\n\n**Status:** done\n\n## 验收\n\n- [x] done\n' > "$P/.scratch/demo/issues/01-a.md"
+commit_all 'done'
+export TICKET_SH_BIN="$ROOT/scripts/ticket.sh"
+OUT="$(run_once)"
+expect_out 'DONE-UNBLOCK ' '真实 ticket.sh：done 后找到被解除阻塞的候选'
+expect_out 'triggered dev' '真实 ticket.sh：候选触发 dev'
+expect_calls 'run dev-auto ' '真实 ticket.sh 候选触发 dev automation'
+
+# ---------------------------------------------------------------------------
+section '18. 结构断言：handoff 发送与去重只在 post-merge-followup.sh'
+STRUCT_HINT='handoff 发送与去重只在 post-merge-followup.sh'
+if grep -qE 'orca[[:space:]]+orchestration[[:space:]]+send' "$WATCH"; then bluff=1; else bluff=0; fi
+if [ "$bluff" -eq 0 ]; then ok "ticket-watch 不直发 handoff（${STRUCT_HINT}）"; else bad "ticket-watch 不直发 handoff（${STRUCT_HINT}）" '发现 orca orchestration send'; fi
+if grep -q 'post-merge-followup\.tsv' "$WATCH"; then bad "ticket-watch 不写去重账本（${STRUCT_HINT}）" '发现 post-merge-followup.tsv'; else ok "ticket-watch 不写去重账本（${STRUCT_HINT}）"; fi
+if grep -q 'post-merge-followup\.sh' "$WATCH"; then ok 'ticket-watch 只调用 post-merge-followup.sh'; else bad 'ticket-watch 只调用 post-merge-followup.sh' "${STRUCT_HINT}"; fi
 
 # ---------------------------------------------------------------------------
 PROD_VERDICT="$(prod_state_verdict "$PROD_HOME" "$PROD_BEFORE" "$WORK")"

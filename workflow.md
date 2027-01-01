@@ -126,7 +126,7 @@ review-approved ──不可测──▶ needs-spec-rework
 
 **0. 一次性准备（每个项目：GitLab 或 GitHub）**
 - 绑定 GitLab 或 GitHub 仓库，`git remote -v` 确认
-- `.scratch/` 不忽略；把 `handoff.md` v2.6 放到项目 `docs/agents/`
+- `.scratch/` 不忽略；把 `handoff.md` v2.8 放到项目 `docs/agents/`
 - 安装/登录 `glab`（GitLab）或 `gh`（GitHub）、配 git credential helper
 - 建并启用五条定时扫描 automation（dev / review / qa / merge / spec），并配置/拉起 `ticket-watch`（`./scripts/init-project.sh` 可一次完成）
 
@@ -161,6 +161,7 @@ grill-me → to-spec → [PROTOTYPE if Surface=ui/mixed] → [ARCHITECT if 命�
 - 扫到 `ready-to-merge` → 门禁自检 → 在 MR head SHA 的干净 worktree 上重跑测试
 - 通过 → `glab mr merge ...`（GitLab）或 `gh pr merge ...`（GitHub）；`merge-once.sh` 按 origin URL 自动分派
 - 票转 `done`（`ticket.sh close`），提交 `ticket(NN): done (MR !X / PR #X merged by merge-butler)`，清理 worktree / 本地分支
+- CLOSE 成功后调一次 `post-merge-followup.sh notify --trigger merge` 做合并后回流评估（判据 A/B/C：部署面变更 / 票面 `**Post-merge:**` / dev Waiting item；只通知不执行，失败/超时只多一行 `FOLLOWUP warn`，不改变合并结果）；`--no-close` 与 `MERGE-REFUSE manual` 不调用，由 `ticket-watch` 在票 `done` 时兜底
 - 门禁或测试不过 → `changes-requested` 回 Dev；缺信息 → `needs-decision`
 
 **6. 异常回路**
@@ -184,7 +185,7 @@ Orca 的 automation 事件只支持 slack/github/linear/gmail/calendar，**没�
 | merge-butler | `ready-to-merge` | `0,3,6,…,57`（每 3 分钟） |
 | spec-butler | `needs-spec-rework` | `4,9,14,…,59`（每 5 分钟） |
 
-错峰是为了减少多个 Bot 同时读写 `.scratch` 的撞车；**防重复靠认领锁，不靠错峰**。除定时扫描外，每项目还有 `ticket-watch` 事件加速器；另有全局 `watcher 守护`（chief-butler）每 3 分钟兜底补起 ticket-watch/stall-watch，细节见 [`mechanism.md`](./mechanism.md) §7。
+错峰是为了减少多个 Bot 同时读写 `.scratch` 的撞车；**防重复靠认领锁，不靠错峰**。除定时扫描外，每项目还有 `ticket-watch` 事件加速器；另有全局 `watcher 守护`（chief-butler）每 3 分钟兜底补起 ticket-watch/stall-watch，细节见 [`mechanism.md`](./mechanism.md) §7。 `ticket-watch` 在票变 `done` 时兜底调 `post-merge-followup.sh notify --trigger watch`（评估器内部去重、失败留 `pending`）、每轮调 `retry-pending` 补发到期的 `pending`，并按 `ticket.sh next --local` 做 done 解阻塞候选扫描（`TICKET_WATCH_DONE_UNBLOCK=0` 可关闭，闸门拦截或锁忙记 `pending-gate` 由既有重试补触发）。
 
 > `architect-butler` / `design-butler` 不在上表：不参与定时扫描，只由人 / Slack `@` 唤醒；`chief-butler` 只跑全局 automation，不扫票状态。
 
@@ -289,7 +290,7 @@ smoke 票的 `## QA Evidence` 写 `PASS (smoke)` 与 `**范围：** smoke`；合
 │       └── 02-*.md
 ├── docs/adr/                   # 架构决策记录（architect-butler 起草，人接受）
 ├── GLOSSARY.md                 # 术语表（architect-butler 维护）
-├── docs/agents/handoff.md      # 本流程的制度版（v2.6）
+├── docs/agents/handoff.md      # 本流程的制度版（v2.8）
 └── …                           # 代码；MR/PR 在 GitLab 或 GitHub
 ```
 
@@ -317,6 +318,7 @@ smoke 票的 `## QA Evidence` 写 `PASS (smoke)` 与 `**范围：** smoke`；合
 | 草稿与手册 | `orca-dev-bots/`（本仓库） |
 | 定时扫描 | Orca automation（每项目 5 条扫描 + 全局 chief/告警/watcher 守护） |
 | 事件加速 / 停滞观察 | `~/.orca/ticket-watch/<slug>.conf` + `ticket-watch.sh`；`stall-watch.sh` + `stall.conf`（只读，不改票） |
+| 合并后回流去重账本 | `~/.orca/runtime/<项目目录名>/post-merge-followup.tsv`（`sent` 永不重发；`pending` 由 `ticket-watch` 每轮 `retry-pending` 按 60s 退避重试） |
 | 扫描 precheck | `~/.orca/bin/scan-claim.sh`、`dev-precheck.sh`（仓库 `scripts/` 为源，`sync-runtime.sh` 装入） |
 
 ---
@@ -349,7 +351,7 @@ dev-butler 发现 01 done、02 解除阻塞 → 开始 02
 - [ ] `.scratch/` 不被忽略，且随仓库提交
 - [ ] `glab`（GitLab）或 `gh`（GitHub）安装 + 登录；`glab mr list` / `gh pr list` 能跑
 - [ ] 配好 git credential helper（HTTPS push 免交互）
-- [ ] 把 `handoff.md` v2.6 放到项目 `docs/agents/`
+- [ ] 把 `handoff.md` v2.8 放到项目 `docs/agents/`
 - [ ] 建/启用五条定时扫描 automation（dev/review/qa/merge/spec）并拉起 `ticket-watch`（推荐 `./scripts/init-project.sh` 一键完成）；全局侧跑一次 `./scripts/init-global.sh`
 - [ ] 方法技能可加载：`./scripts/install-skills.sh --check` 通过（`~/.agents/skills/` 的 `grilling` / `to-spec` / `to-tickets`，必需）；`~/.config-v2/opencode/skills/poteto-mode` 可选/已不再强制（见 [`agent-runbook.md`](./agent-runbook.md) §0.2）
 - [ ] 端到端冒烟：写票 → claim → 开 MR/PR → in-review → review-approved → ready-to-merge → merge-butler merge → done

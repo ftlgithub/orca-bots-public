@@ -71,7 +71,7 @@ else
   bad 'scripts/test-all.sh 是兼容薄入口' '应只转发 scripts/tests/test-all.sh 且 ≤6 行'
 fi
 
-for kw in 'RUNTIME_TOOLS' 'sync-runtime.sh' '逐脚本一览表' '脚本结构 / 关系图' 'scripts/tests/' 'scan-claim.sh' 'qa-tier.sh' 'model-config.env'; do
+for kw in 'RUNTIME_TOOLS' 'sync-runtime.sh' '逐脚本一览表' '脚本结构 / 关系图' 'scripts/tests/' 'scan-claim.sh' 'qa-tier.sh' 'model-config.env' 'post-merge-followup.sh'; do
   if grep -Fq -- "$kw" "$README"; then ok "README 包含 $kw"; else bad "README 包含 $kw" '缺少关键说明'; fi
 done
 

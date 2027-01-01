@@ -627,7 +627,7 @@ expect_out 'pipeline' '报出缺失的启动器'
 CASE='sync-install'
 run_sync
 expect_rc 0 '安装成功退出 0'
-for tool in effective.sh runtime-health.sh runtime-rollback.sh notify.sh scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh ticket-watch.sh pipeline; do
+for tool in effective.sh runtime-health.sh runtime-rollback.sh notify.sh scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh ticket-watch.sh post-merge-followup.sh pipeline; do
   if [ -x "$BIN/$tool" ]; then ok "$tool 已安装且可执行"; else bad "$tool 已安装且可执行" "$BIN/$tool"; fi
 done
 REPO_SHA="$(shasum -a 256 "$SREPO/scripts/ticket-watch.sh" | awk '{print $1}')"
@@ -696,7 +696,7 @@ mkdir -p "$WHOME/.orca/ticket-watch" "$WHOME/Library/LaunchAgents" "$WBIN" "$WWO
 : > "$WHOME/.zshrc"
 printf '{"ok":true,"result":{"automations":[]}}\n' > "$WSTATE"
 for t in scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh dev-precheck.sh chief-precheck.sh ticket-brief.sh effective.sh \
-         runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh pipeline; do
+         runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh post-merge-followup.sh pipeline; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$WBIN/$t"; chmod +x "$WBIN/$t"
 done
 printf '#!/usr/bin/env bash\ncase " $* " in *" --once "*) exit 0 ;; esac\nexit 0\n' > "$WBIN/ticket-watch.sh"
