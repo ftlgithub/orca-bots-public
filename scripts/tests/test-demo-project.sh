@@ -10,8 +10,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CREATE="$ROOT/scripts/create-demo-project.sh"
 TICKET="$ROOT/scripts/ticket.sh"
 REGISTER="$ROOT/scripts/register-project.sh"
+REVIEW_GATE="$ROOT/scripts/review-gate.sh"
 [ -f "$CREATE" ] || { echo "找不到 $CREATE" >&2; exit 2; }
 [ -f "$TICKET" ] || { echo "找不到 $TICKET" >&2; exit 2; }
+[ -f "$REVIEW_GATE" ] || { echo "找不到 $REVIEW_GATE" >&2; exit 2; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/demo-project-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -91,6 +93,7 @@ run_ticket() { # <demo-dir> <args...>
 }
 status_of() { sed -n 's/^\*\*Status:\*\*[[:space:]]*//p' "$1" | head -1; }
 badge_of() { awk '/^\*\*Status:\*\*/ { if (NR > 1) print prev; exit } { prev = $0 }' "$1"; }
+mr_of() { sed -n 's/^\*\*MR:\*\*[[:space:]]*//p' "$1" | head -1; }
 
 # ---------------------------------------------------------------------------
 section '1. 用法与参数校验'
@@ -141,6 +144,12 @@ T2="$DEMO/.scratch/demo/issues/02-demo-ticket.md"
 [ "$(status_of "$T1")" = 'ready-for-agent' ] && ok '01 初始 ready-for-agent' || bad '01 初始状态不对' "$(status_of "$T1")"
 [ "$(badge_of "$T1")" = '> 🔵' ] && ok '01 徽章行在 Status 上一行（🔵）' || bad '01 徽章行不对' "$(badge_of "$T1")"
 grep -q '^\*\*Blocked by:\*\* 01$' "$T2" && ok '02 blocked by 01' || bad '02 缺 Blocked by: 01'
+for _t in "$T1" "$T2"; do
+  case "$(mr_of "$_t")" in
+    n/a | local) ok "$(basename "$_t") 票面 MR 明确为 n/a/local" ;;
+    *) bad "$(basename "$_t") 票面 MR 应为明确 n/a/local" "实际：$(mr_of "$_t")" ;;
+  esac
+done
 grep -q '^\*\*模块:\*\*' "$T1" && grep -q '^\*\*测试 seam:\*\*' "$T1" && ok '票含 模块 / 测试 seam 字段' || bad '票缺 模块 / 测试 seam'
 ! git -C "$DEMO" check-ignore -q .scratch && ok '.scratch 未被忽略' || bad '.scratch 被 .gitignore 忽略'
 git -C "$DEMO" ls-files --error-unmatch .scratch/demo/issues/01-demo-ticket.md >/dev/null 2>&1 && ok '示例票已提交进 git' || bad '示例票未进 git'
@@ -152,6 +161,30 @@ DEMO_REAL="$(cd "$DEMO" && pwd -P)"
 [ "$(git -C "$DEMO" remote get-url origin 2>/dev/null)" = "$DEMO_REAL" ] && ok 'origin 指向 demo 仓库自身' || bad 'origin 未指向 demo 自身' "$(git -C "$DEMO" remote get-url origin 2>/dev/null)"
 [ "$(git -C "$DEMO" config --get receive.denyCurrentBranch 2>/dev/null)" = 'ignore' ] && ok 'receive.denyCurrentBranch=ignore（可本地 push）' || bad '缺 receive.denyCurrentBranch=ignore'
 case "$OUT" in *init-project.sh*'demo'*'--watcher none'*) ok '输出提示 init-project 命令' ;; *) bad '输出缺 init-project 提示' "$OUT" ;; esac
+
+new_case 'review-gate 放行生成的 demo（origin 本机路径 + MR n/a）'
+for _t in "$T1" "$T2"; do
+  OUT="$(bash "$REVIEW_GATE" --ticket "$_t" --repo "$DEMO" 2>&1)"; RC=$?
+  [ "$RC" -eq 0 ] && ok "$(basename "$_t") review-gate 放行（rc=0）" || bad "$(basename "$_t") review-gate 应 rc=0" "rc=$RC $OUT"
+  case "$OUT" in *'result=ok reason=local-no-mr'*) ok "$(basename "$_t") 输出 result=ok reason=local-no-mr" ;; *) bad "$(basename "$_t") 缺 result=ok reason=local-no-mr" "$OUT" ;; esac
+done
+
+new_case '真实托管 remote + MR: n/a 仍拒绝'
+HOSTED="$WORK/hosted-demo"
+mkdir -p "$HOSTED/.scratch/demo/issues"
+git -C "$HOSTED" init -q
+git -C "$HOSTED" symbolic-ref HEAD refs/heads/main
+git -C "$HOSTED" remote add origin https://github.com/acme/hosted-demo.git
+cat > "$HOSTED/.scratch/demo/issues/01-demo-ticket.md" <<'EOF'
+# 01: hosted fixture
+
+**Status:** in-review
+
+**MR:** n/a
+EOF
+OUT="$(bash "$REVIEW_GATE" --ticket "$HOSTED/.scratch/demo/issues/01-demo-ticket.md" --repo "$HOSTED" 2>&1)"; RC=$?
+[ "$RC" -eq 2 ] && ok '托管 remote + MR: n/a 仍 rc=2' || bad '托管 remote + MR: n/a 应 rc=2' "rc=$RC $OUT"
+case "$OUT" in *'error=no-mr'*) ok '托管 remote 输出 error=no-mr' ;; *) bad '托管 remote 缺 error=no-mr' "$OUT" ;; esac
 
 # ---------------------------------------------------------------------------
 section '3. 本地票状态机闭环（不依赖 GitHub / GitLab）'

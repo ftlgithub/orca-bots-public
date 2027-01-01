@@ -176,6 +176,30 @@ STUB
 cat > "$WORK/stub/register-project.sh" <<'STUB'
 #!/usr/bin/env bash
 echo "register $*" >> "$STUB_CALLS"
+# 模拟真实 register-project.sh：add 写注册表成功后登记 Orca repo（dry-run 只打印）
+if [ "${1:-}" = "add" ]; then
+  path="${3:-}"
+  dry=0
+  for a in "$@"; do [ "$a" = "--dry-run" ] && dry=1; done
+  if [ "$dry" -eq 1 ]; then
+    echo "  → （dry-run）会执行 orca repo add --path $path"
+  elif command -v orca >/dev/null 2>&1; then
+    if ! orca repo list --json 2>/dev/null | python3 -c '
+import json, os, sys
+p = sys.argv[1]
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    sys.exit(2)
+for r in (doc.get("result") or {}).get("repos") or []:
+    if isinstance(r, dict) and isinstance(r.get("path"), str) and os.path.realpath(r["path"]) == os.path.realpath(p):
+        sys.exit(0)
+sys.exit(1)
+' "$path"; then
+      orca repo add --path "$path" >/dev/null 2>&1 || true
+    fi
+  fi
+fi
 exit 0
 STUB
 cat > "$WORK/stub/ticket-watch.sh" <<'STUB'
@@ -243,7 +267,9 @@ grep -q '^sync .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 sync-runtime 传了
 grep -q '^register .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 register 传了 --dry-run' || bad 'dry-run 应给 register 传 --dry-run'
 grep -q '^create' "$STUB_CALLS" && bad 'dry-run 不应建 automation' || ok 'dry-run 未建 automation'
 grep -q '会执行 orca repo add --path' <<<"$OUT" && ok 'dry-run 提示会执行 orca repo add --path' || bad 'dry-run 缺 orca repo add 提示' "$OUT"
+[ "$(grep -c '会执行 orca repo add --path' <<<"$OUT")" -eq 1 ] && ok 'dry-run 只提示一次 orca repo add（无重复调用）' || bad 'dry-run orca repo add 提示重复' "$OUT"
 grep -q '^repo-add' "$STUB_CALLS" && bad 'dry-run 不应调用 orca repo add' || ok 'dry-run 未调用 orca repo add'
+[ "$(grep -c '^register add demo-proj ' "$STUB_CALLS")" -eq 1 ] && ok 'dry-run 只调用一次 register-project add' || bad 'dry-run 应只调用一次 register-project add' "$(calls)"
 [ -e "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist" ] && bad 'dry-run 不应写 plist' "$(plist_detail "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist")" || ok 'dry-run 未写 plist'
 
 # --- 真实运行（--no-start）--------------------------------------------------
@@ -280,6 +306,7 @@ grep -Fq "\"$WORK/stub/ticket-watch.sh\" --config" "$ORCA_ZSH_GATEWAY_FILE" && o
 grep -q '^watch ' "$STUB_CALLS" && bad '--no-start 不应启动 watcher' || ok '--no-start 未启动 watcher'
 grep -qx 'autostart=0' "$CONF" 2>/dev/null && ok '--no-start conf 写 autostart=0' || bad '--no-start conf 缺 autostart=0' "$(cat "$CONF" 2>/dev/null)"
 grep -q "^repo-add	$PROJ$" "$STUB_CALLS" && ok '登记后调用 orca repo add --path' || bad '未调用 orca repo add --path' "$(calls)"
+[ "$(grep -c '^repo-add' "$STUB_CALLS")" -eq 1 ] && ok 'orca repo add 只调用一次（init-project 不重复登记）' || bad 'orca repo add 被重复调用' "$(grep '^repo-add' "$STUB_CALLS")"
 grep -q "$PROJ" "$STUB_REPOS_FILE" 2>/dev/null && ok 'Orca repo registry 已含项目路径' || bad 'Orca repo registry 缺项目' "$(cat "$STUB_REPOS_FILE" 2>/dev/null)"
 
 section '幂等重跑'
@@ -320,6 +347,8 @@ grep -Eq '\$\{_tw_conf:t\}[[:space:]]*==[[:space:]]*stall\.conf.*continue' <<<"$
   && ok '块内按 basename 判定跳过 stall.conf' || bad '块内缺 stall.conf 跳过判定' "$GW_BLOCK"
 grep -q 'stall-watch' <<<"$GW_BLOCK" \
   && ok '跳过处有注释说明归 stall-watch' || bad '跳过处缺解释注释' "$GW_BLOCK"
+grep -Fq "grep -qE '^autostart=0$'" <<<"$GW_BLOCK" \
+  && ok '块内按行精确匹配 ^autostart=0$' || bad '块内缺统一 ^autostart=0$ 精确匹配' "$GW_BLOCK"
 GW_LEAK="$(printf '%s\n' "$GW_BLOCK" | grep -F -- '--config' | grep -F 'stall.conf')"
 [ -z "$GW_LEAK" ] && ok '块内没有把 stall.conf 传给 --config 的形态' || bad '块内把 stall.conf 传给 --config' "$GW_LEAK"
 
@@ -345,6 +374,9 @@ GW_HOME="$WORK/gw-home"
 mkdir -p "$GW_HOME/.orca/ticket-watch"
 printf 'project=%s\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/demo.conf"
 printf 'project=%s\nautostart=0\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/auto-off.conf"
+printf 'project=%s\n# autostart=0\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/comment-off.conf"
+printf 'project=%s\nautostart=0 # 行内注释\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/inline-off.conf"
+printf 'project=%s\n autostart=0\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/spaced-off.conf"
 printf 'renotify_seconds=1800\n' > "$GW_HOME/.orca/ticket-watch/stall.conf"
 GW_CALLS="$WORK/gw-calls.log"
 : > "$GW_CALLS"
@@ -354,6 +386,10 @@ sleep 0.3
 grep -q 'demo\.conf' "$GW_CALLS" && ok '普通项目 conf 仍被拉起' || bad '普通项目 conf 未被拉起' "$(cat "$GW_CALLS" 2>/dev/null; cat "$WORK/gw-zsh.log")"
 grep -q 'stall\.conf' "$GW_CALLS" && bad 'stall.conf 不应被拉起' "$(cat "$GW_CALLS")" || ok 'stall.conf 未被拉起'
 grep -q 'auto-off\.conf' "$GW_CALLS" && bad 'autostart=0 的 conf 不应被拉起' "$(cat "$GW_CALLS")" || ok 'autostart=0 的 conf 未被拉起'
+for _c in comment-off inline-off spaced-off; do
+  for _i in 1 2 3 4 5 6 7 8 9 10; do grep -q "${_c}\.conf" "$GW_CALLS" 2>/dev/null && break; sleep 0.2; done
+  grep -q "${_c}\.conf" "$GW_CALLS" && ok "$_c.conf（注释/行内注释/前导空格）不被误判为 autostart=0" || bad "$_c.conf 被误判为 autostart=0" "$(cat "$GW_CALLS" 2>/dev/null; cat "$WORK/gw-zsh.log")"
+done
 [ "$(grep -c '^# >>> orca ticket-watch gateway' "$GW_GATEWAY")" -eq 1 ] && ok '生成的块标记齐全（可原位更新）' || bad '生成的块标记缺失'
 for _pid in $(pgrep -f "ticket-watch.sh --config $GW_HOME" 2>/dev/null || true); do kill "$_pid" 2>/dev/null || true; done
 
@@ -383,6 +419,10 @@ PLIST="$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.$LAUNCH_SLUG.plist"
 grep -qF "<string>local.orca.ticket-watch.$LAUNCH_SLUG</string>" "$PLIST" 2>/dev/null && ok 'plist Label' || bad 'plist Label 不对' "$(plist_detail "$PLIST")"
 grep -qF "$ORCA_TICKET_WATCH_DIR/$LAUNCH_SLUG.conf" "$PLIST" 2>/dev/null && ok 'plist 指向 conf' || bad 'plist 未指向 conf' "$(plist_detail "$PLIST")"
 grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && ok 'plist 指向当前 WATCH_BIN' || bad 'plist 未指向当前脚本' "$(plist_detail "$PLIST")"
+grep -qF '<key>RunAtLoad</key><false/>' "$PLIST" 2>/dev/null && ok '--no-start 的 plist 禁用 RunAtLoad' || bad 'plist 仍 RunAtLoad=true（登录会绕过 autostart=0）' "$(plist_detail "$PLIST")"
+grep -qF '<key>KeepAlive</key><false/>' "$PLIST" 2>/dev/null && ok '--no-start 的 plist 禁用 KeepAlive' || bad 'plist 仍 KeepAlive=true' "$(plist_detail "$PLIST")"
+grep -qE '<key>(RunAtLoad|KeepAlive)</key><true/>' "$PLIST" 2>/dev/null && bad '--no-start 的 plist 不应含自启键' "$(plist_detail "$PLIST")" || ok '--no-start 的 plist 无自启键'
+grep -qx 'autostart=0' "$ORCA_TICKET_WATCH_DIR/$LAUNCH_SLUG.conf" 2>/dev/null && ok '--no-start 的 conf 写 autostart=0' || bad 'conf 缺 autostart=0' "$(cat "$ORCA_TICKET_WATCH_DIR/$LAUNCH_SLUG.conf" 2>/dev/null)"
 grep -q '^launchctl bootstrap' "$STUB_CALLS" && bad '--no-start 不应 bootstrap' || ok '--no-start 未 bootstrap'
 PLIST_SHA1="$(shasum -a 256 "$PLIST" | awk '{print $1}')"
 run "$LAUNCH_SLUG" "$LAUNCH_PROJ" --watcher launchd --no-start
@@ -398,6 +438,26 @@ OUT="$(PATH="$WORK/bin:$PATH" INIT_TICKET_WATCH="$ALT_TW" "$INIT" "$LAUNCH_SLUG"
 grep -Fq "<string>$ALT_TW</string>" "$PLIST" 2>/dev/null && ok 'plist 原位更新到当前脚本' || bad 'plist 未更新到当前脚本' "$(plist_detail "$PLIST")"
 grep -Fq "<string>$WORK/stub/ticket-watch.sh</string>" "$PLIST" 2>/dev/null && bad 'plist 旧脚本路径已清掉' "$(plist_detail "$PLIST")" || ok 'plist 旧脚本路径已清掉'
 
+new_case 'launchd 正常模式写自启 plist；再 --no-start 改为禁自启'
+: > "$STUB_CALLS"
+LAUNCH_ON_SLUG="launch-on-proj-$$"
+LAUNCH_ON_PROJ="$WORK/repo/$LAUNCH_ON_SLUG"
+mkproj "$LAUNCH_ON_PROJ"
+run "$LAUNCH_ON_SLUG" "$LAUNCH_ON_PROJ" --watcher launchd
+[ "$RC" -eq 0 ] && ok '正常 launchd exit 0' || bad '正常 launchd 应 exit 0' "rc=$RC $OUT"
+ON_PLIST="$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.$LAUNCH_ON_SLUG.plist"
+grep -qF '<key>RunAtLoad</key><true/>' "$ON_PLIST" 2>/dev/null && ok '正常 launchd plist RunAtLoad=true' || bad '正常 launchd plist 缺 RunAtLoad=true' "$(plist_detail "$ON_PLIST")"
+grep -qF '<key>KeepAlive</key><true/>' "$ON_PLIST" 2>/dev/null && ok '正常 launchd plist KeepAlive=true' || bad '正常 launchd plist 缺 KeepAlive=true' "$(plist_detail "$ON_PLIST")"
+grep -q '^launchctl bootstrap' "$STUB_CALLS" && ok '正常 launchd 调用了 bootstrap' || bad '正常 launchd 应 bootstrap' "$(calls)"
+grep -qx 'autostart=0' "$ORCA_TICKET_WATCH_DIR/$LAUNCH_ON_SLUG.conf" 2>/dev/null && bad '正常 launchd 不应写 autostart=0' "$(cat "$ORCA_TICKET_WATCH_DIR/$LAUNCH_ON_SLUG.conf")" || ok '正常 launchd conf 无 autostart=0'
+: > "$STUB_CALLS"
+run "$LAUNCH_ON_SLUG" "$LAUNCH_ON_PROJ" --watcher launchd --no-start
+[ "$RC" -eq 0 ] && ok '同 slug --no-start exit 0' || bad '同 slug --no-start 应 exit 0' "rc=$RC $OUT"
+grep -qF '<key>RunAtLoad</key><false/>' "$ON_PLIST" 2>/dev/null && ok '--no-start 把已有自启 plist 改为 RunAtLoad=false' || bad '--no-start 未禁用已有 plist' "$(plist_detail "$ON_PLIST")"
+grep -qF '<key>KeepAlive</key><false/>' "$ON_PLIST" 2>/dev/null && ok '--no-start 把已有自启 plist 改为 KeepAlive=false' || bad '--no-start 未禁用 KeepAlive' "$(plist_detail "$ON_PLIST")"
+grep -q '^launchctl bootstrap' "$STUB_CALLS" && bad '--no-start 不应重新 bootstrap' "$(calls)" || ok '--no-start 未重新 bootstrap'
+grep -q '^launchctl bootout' "$STUB_CALLS" && ok '--no-start 卸载既有自启 launchd 任务' || bad '--no-start 应 bootout 既有任务' "$(calls)"
+
 new_case 'TCC auto'
 : > "$STUB_CALLS"
 TCC_PROJ="$HOME/Documents/tcc-proj"
@@ -407,12 +467,18 @@ run tcc-proj "$TCC_PROJ" --no-start
 grep -q 'watcher 模式：zshrc' <<<"$OUT" && ok 'Documents 下自动选 zshrc' || bad '应自动选 zshrc' "$(grep 'watcher 模式' <<<"$OUT")"
 
 new_case 'watcher none'
+STALE_NONE_PLIST="$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.none-proj.plist"
+mkdir -p "$ORCA_LAUNCH_AGENTS_DIR"
+printf '<?xml version="1.0"?><plist version="1.0"><dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n' > "$STALE_NONE_PLIST"
 : > "$STUB_CALLS"
 run none-proj "$PROJ" --no-watcher
 [ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
 [ -f "$ORCA_TICKET_WATCH_DIR/none-proj.conf" ] && ok '仍写 conf' || bad '应写 conf'
 grep -qx 'autostart=0' "$ORCA_TICKET_WATCH_DIR/none-proj.conf" 2>/dev/null && ok '--no-watcher conf 写 autostart=0' || bad '--no-watcher conf 缺 autostart=0' "$(cat "$ORCA_TICKET_WATCH_DIR/none-proj.conf" 2>/dev/null)"
 grep -q '^watch ' "$STUB_CALLS" && bad '--no-watcher 不应启动' || ok '--no-watcher 未启动'
+[ ! -e "$STALE_NONE_PLIST" ] && ok '--no-watcher 移除已有 launchd 自启 plist' || bad '--no-watcher 仍留有 launchd plist（登录会补起）' "$(plist_detail "$STALE_NONE_PLIST")"
+grep -q '^launchctl bootstrap' "$STUB_CALLS" && bad '--no-watcher 不应 bootstrap' "$(calls)" || ok '--no-watcher 未 bootstrap'
+grep -q '^launchctl bootout' "$STUB_CALLS" && ok '--no-watcher 卸载既有自启 launchd 任务' || bad '--no-watcher 应 bootout 既有任务' "$(calls)"
 
 new_case 'watcher auto 不写 autostart=0'
 : > "$STUB_CALLS"
@@ -436,6 +502,19 @@ run preserve-proj "$PRESERVE_PROJ" --sync
 grep -qx 'autostart=0' "$PRESERVE_CONF" 2>/dev/null && ok '--sync 后 conf 仍保留 autostart=0' || bad '--sync 丢了 autostart=0' "$(cat "$PRESERVE_CONF" 2>/dev/null)"
 grep -q '^watch ' "$STUB_CALLS" && bad '--sync 不应拉起 autostart=0 的 watcher' "$(cat "$STUB_CALLS")" || ok '--sync 未拉起 autostart=0 watcher'
 grep -q '^launchctl bootstrap' "$STUB_CALLS" && bad '--sync 不应 bootstrap autostart=0 watcher' "$(cat "$STUB_CALLS")" || ok '--sync 未 bootstrap autostart=0 watcher'
+
+new_case '--sync 不把注释/带空格行误判为 autostart=0'
+SYNC_COMMENT_PROJ="$WORK/repo/sync-comment-proj"
+mkproj "$SYNC_COMMENT_PROJ"
+run sync-comment-proj "$SYNC_COMMENT_PROJ" --watcher none
+[ "$RC" -eq 0 ] && ok '注释用例初始 none exit 0' || bad '注释用例初始 none exit 0' "rc=$RC $OUT"
+SYNC_COMMENT_CONF="$ORCA_TICKET_WATCH_DIR/sync-comment-proj.conf"
+sed -i.bak 's/^autostart=0$/# autostart=0/' "$SYNC_COMMENT_CONF"
+: > "$STUB_CALLS"
+run sync-comment-proj "$SYNC_COMMENT_PROJ" --sync
+[ "$RC" -eq 0 ] && ok '注释行场景 --sync exit 0' || bad '注释行场景 --sync exit 0' "rc=$RC $OUT"
+grep -q '^launchctl bootstrap' "$STUB_CALLS" && ok '注释行不当 autostart=0：launchd 正常 bootstrap' || bad '注释行被误判为 autostart=0（未 bootstrap）' "$(cat "$SYNC_COMMENT_CONF" 2>/dev/null) $(calls)"
+grep -qF '<key>RunAtLoad</key><true/>' "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.sync-comment-proj.plist" 2>/dev/null && ok '注释行场景 plist 为正常自启' || bad '注释行场景 plist 仍禁用自启'
 
 new_case '.scratch 被忽略'
 IGN_PROJ="$WORK/repo/ignored-proj"

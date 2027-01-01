@@ -223,13 +223,13 @@ git add -A && git commit -m "demo: close 01" && git push origin main
 ./scripts/ticket.sh next --local .scratch/demo/issues   # 01 已 done，现在轮到 02
 ```
 
-`--demo` 会建一个本地 git 仓库、两张 `ready-for-agent` 示例票（01 可开始、02 被 01 阻塞）、`docs/agents/handoff.md` 和 `scripts/ticket.sh` + `predicates.sh`，再登记为项目 `demo`（`--watcher none` 表示不拉起 watcher，并写 `autostart=0`）。demo 不依赖 GitLab / GitHub，也不创建真实 MR；`ticket.sh` 的 local 后端在 demo 仓库根目录运行。`--demo <目录>` 需要新目录或空目录（若目录已是本脚本生成的 demo 会跳过生成、不覆盖）。
+`--demo` 会建一个本地 git 仓库、两张 `ready-for-agent` 示例票（01 可开始、02 被 01 阻塞；票面 `**MR:**` 预填 `n/a`）、`docs/agents/handoff.md` 和 `scripts/ticket.sh` + `predicates.sh`，再登记为项目 `demo`（`--watcher none` 表示不拉起 watcher，并写 `autostart=0`）。demo 不依赖 GitLab / GitHub，也不创建真实 MR；`ticket.sh` 的 local 后端在 demo 仓库根目录运行。`--demo <目录>` 需要新目录或空目录（若目录已是本脚本生成的 demo 会跳过生成、不覆盖）。
 
 本地 demo 的自动闭环口径：
 
 - 票面 `**MR:**` 写 `n/a` 或 `local` 且 `origin` 是本机路径时，`review-gate.sh` 严格判定为本地 demo，输出 `result=ok reason=local-no-mr`（rc=0），review/qa 的标准 `ticket.sh status --node <n> --port pass --round <R>` 正常放行；真实项目（托管 remote）即使 `MR: n/a` 仍 rc=2 不放行。
 - merge-butler 走本地闭环：在默认分支 checkout 复核验收框全勾 + 本地复测通过后 `scripts/ticket.sh close <id> --local .scratch/<slug>/issues --body "<证据>"`，跳过 GATE/TEST/MERGE 且不 push MR。
-- `--watcher none` / `--no-watcher` / `--no-start` 在 `~/.orca/ticket-watch/<slug>.conf` 写 `autostart=0`，zshrc 网关与全局 watcher 守护跳过该 conf，不会被自动补起；`--watcher auto` 不带 none/no-start 仍自动补起。`sync-project.sh` 保留该键。
+- `--watcher none` / `--no-watcher` / `--no-start` 在 `~/.orca/ticket-watch/<slug>.conf` 写 `autostart=0`，zshrc 网关与全局 watcher 守护按行精确匹配 `^autostart=0$` 跳过该 conf，不会被自动补起；launchd 模式下 plist 写为禁用自启（`RunAtLoad=false`/`KeepAlive=false`），`--watcher none` 还会移除已有 launchd plist。`--watcher auto` 不带 none/no-start 仍自动补起。`sync-project.sh` 保留该键。
 
 ### 接一个真实项目
 

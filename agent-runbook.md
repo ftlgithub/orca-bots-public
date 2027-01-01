@@ -482,7 +482,7 @@ GitHub 看 Actions / 分支保护里的必需检查是否启用（`gh api repos/
 
 定时扫描是兜底；想让「评审完 → 立刻叫 QA」从分钟级压到秒级，由本地监听器负责。`init-project.sh` 默认配置并拉起它（`--watcher auto`：项目在 `~/Documents`、`~/Desktop`、`~/Downloads` 下走 zshrc 网关，否则走 launchd；`--no-watcher` / `--watcher none` 可关闭）。五个常驻流水线 Bot 共用一个 checkout，票状态就在这台机器上被改，所以**文件变更就是事件**，不需要 GitLab / GitHub webhook。
 
-> **`autostart=0`**：`init-project.sh --watcher none` / `--no-watcher` / `--no-start` 会在 `~/.orca/ticket-watch/<slug>.conf` 写 `autostart=0`。zshrc 网关块与全局 `watcher 守护`（`GUARD_PRECHECK` + `WATCHER_GUARD_PROMPT`）都会跳过 `autostart=0` 的 conf，不会被自动补起；`--watcher auto` 不带 none/no-start 时仍自动补起。`sync-project.sh`（`init-project --sync`）与 `sync-runtime.sh` 保留该键。
+> **`autostart=0`**：`init-project.sh --watcher none` / `--no-watcher` / `--no-start` 会在 `~/.orca/ticket-watch/<slug>.conf` 写 `autostart=0`。zshrc 网关块与全局 `watcher 守护`（`GUARD_PRECHECK` + `WATCHER_GUARD_PROMPT`）都按行精确匹配 `^autostart=0$` 跳过该 conf（注释行/带空格行不误判），不会被自动补起；launchd 模式在 none/no-start 下写禁用自启的 plist（`RunAtLoad=false`/`KeepAlive=false`）且不 bootstrap，`--watcher none` 会移除已有 launchd plist；`--watcher auto` 不带 none/no-start 时仍自动补起。`sync-project.sh`（`init-project --sync`）与 `sync-runtime.sh` 保留该键。
 
 ```bash
 # 1. 写配置（每项目一份；init-project.sh 会自动生成）

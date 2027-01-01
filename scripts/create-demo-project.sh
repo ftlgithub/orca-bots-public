@@ -8,7 +8,8 @@
 #   - <目录> 应是新目录或空目录；如果它已经是本脚本生成的 demo（README + 示例票存在），
 #     则跳过生成（幂等，不覆盖）。
 #   - 生成物：README.md、.gitignore、docs/agents/handoff.md、scripts/ticket.sh、
-#     scripts/predicates.sh、.scratch/demo/issues/ 下两张示例票（01 ready / 02 blocked by 01）。
+#     scripts/predicates.sh、.scratch/demo/issues/ 下两张示例票（01 ready / 02 blocked by 01；
+#     票面 **MR:** 预填 n/a，供本地 demo 严格判定 review-gate / merge 闭环）。
 #   - demo 仓库的 origin 指向自身（git config receive.denyCurrentBranch=ignore），
 #     所以 ticket.sh 的状态提交可以本地 push，不需要远端仓库。
 #   - 生成后可用 ./scripts/init-project.sh demo <目录> --watcher none 登记（见 README）。
@@ -99,6 +100,7 @@ if [ -z "$DIR" ]; then
 - `docs/agents/handoff.md`：交接 SOP / 票契约（来自 orca-dev-bots）
 - `scripts/ticket.sh`、`scripts/predicates.sh`：本地票操作脚本与状态机单一源
 - `origin` 指向本机仓库自身（`receive.denyCurrentBranch=ignore`），`ticket.sh status` 的提交可以本地 push
+- 两张示例票的 `**MR:**` 预填 `n/a`（本地 demo 没有托管 MR）：`review-gate.sh` 据此按本地 demo 严格放行（`result=ok reason=local-no-mr`），merge-butler 走本地闭环；不要改成真实 MR 链接
 
 ## 本地闭环（在本仓库根目录执行）
 
@@ -148,7 +150,7 @@ EOF
 > 🔵
 **Status:** ready-for-agent
 
-**MR:**
+**MR:** n/a
 
 - [ ] 默认输出 `hello from orca demo`
 - [ ] `--formal` 输出 `good day from orca demo`
@@ -173,7 +175,7 @@ EOF
 > 🔵
 **Status:** ready-for-agent
 
-**MR:**
+**MR:** n/a
 
 - [ ] `--version` 输出 `greet 0.1.0`
 - [ ] `--version` 退出码为 0

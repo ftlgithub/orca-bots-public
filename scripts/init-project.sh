@@ -130,62 +130,6 @@ ok() { printf '  ✓ %s\n' "$1"; }
 note() { printf '  · %s\n' "$1"; }
 warn() { printf '  WARN: %s\n' "$1"; }
 
-ensure_orca_repo() { # <项目绝对路径> <dry_run:0|1>；WARN 不阻断已有注册表流程
-  local path="$1" dry="${2:-0}" abs list_out rc
-  case "$path" in
-    /*) abs="$path" ;;
-    *) abs="$(cd "$path" 2>/dev/null && pwd -P || printf '%s' "$path")" ;;
-  esac
-  if [ "$dry" -eq 1 ]; then
-    note "（dry-run）会执行 orca repo add --path $abs"
-    return 0
-  fi
-  if ! command -v "$ORCA_CMD" >/dev/null 2>&1; then
-    warn "找不到 orca 命令，未登记 Orca repo registry；手工执行：orca repo add --path $abs"
-    return 0
-  fi
-  if ! list_out="$("$ORCA_CMD" repo list --json 2>/dev/null)"; then
-    warn "orca repo list --json 失败，未登记 Orca repo registry；手工执行：orca repo add --path $abs"
-    return 0
-  fi
-  if printf '%s' "$list_out" | python3 -c '
-import json, os, sys
-
-target = os.path.realpath(os.path.normpath(sys.argv[1]))
-try:
-    doc = json.load(sys.stdin)
-except Exception:
-    sys.exit(2)
-repos = (doc.get("result") or {}).get("repos") if isinstance(doc, dict) else None
-if not isinstance(repos, list):
-    sys.exit(2)
-for r in repos:
-    if not isinstance(r, dict):
-        continue
-    p = r.get("path")
-    if not isinstance(p, str) or not p:
-        continue
-    if os.path.realpath(os.path.normpath(p)) == target:
-        sys.exit(0)
-sys.exit(1)
-' "$abs"; then
-    note "Orca repo 已登记，跳过：$abs"
-    return 0
-  else
-    rc=$?
-    if [ "$rc" -ne 1 ]; then
-      warn "无法解析 orca repo list --json 输出；手工执行：orca repo add --path $abs"
-      return 0
-    fi
-  fi
-  if "$ORCA_CMD" repo add --path "$abs" >/dev/null 2>&1; then
-    ok "已登记 Orca repo：$abs"
-  else
-    warn "orca repo add 失败；手工执行：orca repo add --path $abs"
-  fi
-  return 0
-}
-
 registry_branch_of() { # <slug>：读注册表已有 default_branch（--sync 保留用）
   [ -f "$REGISTRY" ] || return 0
   awk -F'|' -v s="$1" '
@@ -276,7 +220,6 @@ reg_flags=()
 [ "$DRY_RUN" -eq 1 ] && reg_flags+=(--dry-run)
 [ "$ALLOW_INCOMPLETE" -eq 1 ] && reg_flags+=(--allow-incomplete)
 "$REGISTER_PROJECT" add "$SLUG" "$PROJECT" "$BRANCH" ${reg_flags[@]+"${reg_flags[@]}"} || exit 1
-ensure_orca_repo "$PROJECT" "$DRY_RUN"
 
 # ---------------------------------------------------------------------------
 say "4/6 建每项目 automation"
@@ -423,7 +366,7 @@ CONF="$WT_DIR/$SLUG.conf"
 LOG="$WT_DIR/$SLUG.log"
 
 PREV_NO_AUTOSTART=0
-if [ -f "$CONF" ] && grep -qE '^autostart=0[[:space:]]*$' "$CONF" 2>/dev/null; then
+if [ -f "$CONF" ] && grep -qE '^autostart=0$' "$CONF" 2>/dev/null; then
   PREV_NO_AUTOSTART=1
 fi
 NO_AUTOSTART=0
@@ -478,6 +421,17 @@ fi
 
 if [ "$WATCHER" = "none" ]; then
   note "跳过常驻（只写配置；conf 已标 autostart=0）；手工启动：$WATCH_BIN --config $CONF"
+  if [ "$DRY_RUN" -eq 0 ]; then
+    STALE_LABEL="local.orca.ticket-watch.$SLUG"
+    STALE_PLIST="$LAUNCH_DIR/$STALE_LABEL.plist"
+    if [ -f "$STALE_PLIST" ]; then
+      if grep -qE '<key>(RunAtLoad|KeepAlive)</key><true/>' "$STALE_PLIST" 2>/dev/null && command -v launchctl >/dev/null 2>&1; then
+        launchctl bootout "gui/$(id -u)/$STALE_LABEL" >/dev/null 2>&1 || true
+      fi
+      rm -f "$STALE_PLIST"
+      note "已移除已有 launchd plist（--watcher none：防登录自启）：$STALE_PLIST"
+    fi
+  fi
 else
   [ -f "$WATCH_BIN" ] || die "找不到 ticket-watch.sh：$WATCH_BIN"
   [ "$DRY_RUN" -eq 1 ] || [ -f "$CONF" ] || die "配置不存在：$CONF"
@@ -505,8 +459,8 @@ if [[ "$TERM_PROGRAM" == "Orca" ]]; then
   for _tw_conf in "$HOME"/.orca/ticket-watch/*.conf(N); do
     # stall.conf 归 stall-watch.sh（阈值/冷却配置，没有 project= / automations=），别喂给 ticket-watch
     [[ ${_tw_conf:t} == stall.conf ]] && continue
-    # autostart=0：显式 --watcher none / --no-start 写的不自动拉起标记
-    grep -qx 'autostart=0' "$_tw_conf" 2>/dev/null && continue
+    # autostart=0：显式 --watcher none / --no-start 写的不自动拉起标记（按行精确匹配）
+    grep -qE '^autostart=0$' "$_tw_conf" 2>/dev/null && continue
     if ! pgrep -f "ticket-watch\.sh --config ${_tw_conf}" >/dev/null 2>&1; then
       nohup "__WATCH_BIN__" --config "$_tw_conf" \
         >> "$HOME/.orca/ticket-watch/gate.log" 2>&1 &
@@ -600,10 +554,23 @@ PYBLOCK
     LABEL="local.orca.ticket-watch.$SLUG"
     PLIST="$LAUNCH_DIR/$LABEL.plist"
     PATH_ENV="/Applications/Orca.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    RUN_AT_LOAD="true"
+    KEEP_ALIVE="true"
+    if [ "$NO_AUTOSTART" -eq 1 ]; then
+      # autostart=0（--watcher none / --no-start）：写禁用自启的 plist，避免登录时被 launchd 补起
+      RUN_AT_LOAD="false"
+      KEEP_ALIVE="false"
+    fi
     if [ "$DRY_RUN" -eq 1 ]; then
-      note "（dry-run）会写 $PLIST 并 launchctl bootstrap gui/$(id -u) $PLIST"
+      if [ "$NO_AUTOSTART" -eq 1 ]; then
+        note "（dry-run）会写禁用自启的 plist（RunAtLoad=false/KeepAlive=false，不 bootstrap）：$PLIST"
+      else
+        note "（dry-run）会写 $PLIST 并 launchctl bootstrap gui/$(id -u) $PLIST"
+      fi
     else
       mkdir -p "$LAUNCH_DIR" "$WT_DIR"
+      PLIST_EXISTED=0
+      [ -f "$PLIST" ] && PLIST_EXISTED=1
       PLIST_TMP="$PLIST.tmp.$$"
       cat > "$PLIST_TMP" <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -614,8 +581,8 @@ PYBLOCK
     <string>$WATCH_BIN</string>
     <string>--config</string><string>$CONF</string>
   </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>RunAtLoad</key><${RUN_AT_LOAD}/>
+  <key>KeepAlive</key><${KEEP_ALIVE}/>
   <key>EnvironmentVariables</key><dict>
     <key>PATH</key><string>$PATH_ENV</string>
   </dict>
@@ -651,7 +618,14 @@ PLIST_EOF
           fi
         fi
       else
-        note "plist 处理完成 ${PLIST}（--no-start：未 bootstrap）"
+        if [ "$NO_AUTOSTART" -eq 1 ] && [ "$PLIST_EXISTED" -eq 1 ] && [ "$PLIST_CHANGED" -eq 1 ]; then
+          launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
+        fi
+        if [ "$NO_AUTOSTART" -eq 1 ]; then
+          note "plist 已写为禁用自启（autostart=0：RunAtLoad=false/KeepAlive=false，未 bootstrap）：$PLIST"
+        else
+          note "plist 处理完成 ${PLIST}（--no-start：未 bootstrap）"
+        fi
       fi
     fi
   fi

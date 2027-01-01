@@ -345,6 +345,8 @@ open(sys.argv[3], "w", encoding="utf-8").write(a["prompt"])
 PY
 grep -q 'autostart=0' "$WORK/precheck.cmd" && ok 'GUARD_PRECHECK 含 autostart=0 跳过判定' || bad 'GUARD_PRECHECK 缺 autostart=0 跳过判定' "$(cat "$WORK/precheck.cmd")"
 grep -q 'autostart=0' "$WORK/guard.prompt" && ok 'WATCHER_GUARD_PROMPT 含 autostart=0 跳过判定' || bad 'WATCHER_GUARD_PROMPT 缺 autostart=0 跳过判定' "$(cat "$WORK/guard.prompt")"
+grep -Fq '^autostart=0$' "$WORK/precheck.cmd" && ok 'GUARD_PRECHECK 按行精确匹配 ^autostart=0$' || bad 'GUARD_PRECHECK 未按行精确匹配' "$(cat "$WORK/precheck.cmd")"
+grep -Fq '^autostart=0$' "$WORK/guard.prompt" && ok 'WATCHER_GUARD_PROMPT 按行精确匹配 ^autostart=0$' || bad 'WATCHER_GUARD_PROMPT 未按行精确匹配' "$(cat "$WORK/guard.prompt")"
 GHOME="$WORK/ghome"
 mkdir -p "$GHOME/.orca/ticket-watch"
 printf 'project=/tmp/x\nautostart=0\n' > "$GHOME/.orca/ticket-watch/off.conf"
@@ -367,6 +369,16 @@ PY
 )"
 HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
 [ "$RC" -eq 1 ] && ok '仅 autostart=0 conf 时 precheck 不唤醒（rc=1）' || bad 'autostart=0 conf 应被 precheck 跳过' "rc=$RC"
+printf 'project=/tmp/x\n# autostart=0\n' > "$GHOME/.orca/ticket-watch/comment.conf"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && ok '注释行 # autostart=0 不当作关闭（precheck 唤醒 rc=0）' || bad '注释行被误判为 autostart=0' "rc=$RC"
+printf 'project=/tmp/x\nautostart=0 # 行内注释\n' > "$GHOME/.orca/ticket-watch/comment.conf"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && ok '行内注释 autostart=0 # ... 不当作关闭（precheck 唤醒 rc=0）' || bad '行内注释被误判为 autostart=0' "rc=$RC"
+printf 'project=/tmp/x\n autostart=0\n' > "$GHOME/.orca/ticket-watch/comment.conf"
+HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && ok '前导空格行不当作关闭（precheck 唤醒 rc=0）' || bad '前导空格行被误判为 autostart=0' "rc=$RC"
+rm -f "$GHOME/.orca/ticket-watch/comment.conf"
 printf 'project=/tmp/x\n' > "$GHOME/.orca/ticket-watch/on.conf"
 HOME="$GHOME" /bin/bash -c "$INNER" >/dev/null 2>&1; RC=$?
 [ "$RC" -eq 0 ] && ok '普通 conf 缺进程时 precheck 唤醒（rc=0）' || bad '普通 conf 应唤醒 precheck' "rc=$RC"

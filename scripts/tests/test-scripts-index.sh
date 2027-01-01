@@ -4,7 +4,7 @@
 #   - scripts/README.md 覆盖 scripts/ 根每个文件（除 README.md）与 scripts/tests/ 每个文件；
 #   - README 表里每个 `scripts/...` 路径真实存在；
 #   - 根 scripts/ 只剩兼容薄入口 test-all.sh（≤6 行、转发 scripts/tests/test-all.sh），不再有平铺测试；
-#   - 活跃文件不再引用迁移前的平铺测试路径（.scratch/ 历史文档除外；scripts/test-all.sh 兼容入口允许）。
+#   - 活跃文件不再引用迁移前的平铺测试路径（仅豁免 .scratch/ 与 2027-01-01 demo 冒烟记录里被检 demo 自己的 greet 测试；scripts/test-all.sh 兼容入口允许）。
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -81,11 +81,14 @@ python3 - "$ROOT" >"$STALE_OUT" <<'PY'
 import os, re, subprocess, sys
 root = sys.argv[1]
 old_prefix = "scripts/" + "test-"
-pat = re.compile(re.escape(old_prefix) + r"(?!all\.sh)[A-Za-z0-9_.-]")
+pat = re.compile(re.escape(old_prefix) + r"(?!all\.sh)[A-Za-z0-9_.-]+")
+# 只豁免 2027-01-01 冒烟记录里被检 demo 项目自己的 greet 测试；
+# 不按整篇文档前缀跳过，其它 docs 或同文档里其它旧路径仍会被扫出。
+allow_file = "docs/demo-smoke-findings-20270101.md"
+allow_tokens = {old_prefix + "greet.sh"}
 files = subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).decode("utf-8").split("\0")
 for rel in files:
-    # 历史冒烟记录（docs/demo-smoke-findings-*.md）会引用被检 demo 项目自己的 scripts/test-*.sh，不算本仓旧路径。
-    if not rel or rel.startswith(".scratch/") or rel.startswith(".git/") or rel.startswith("docs/demo-smoke-findings-"):
+    if not rel or rel.startswith(".scratch/") or rel.startswith(".git/"):
         continue
     path = os.path.join(root, rel)
     if not os.path.isfile(path):
@@ -95,7 +98,10 @@ for rel in files:
     except Exception:
         continue
     for i, line in enumerate(lines, 1):
-        if pat.search(line):
+        hits = [m.group(0) for m in pat.finditer(line)]
+        if rel == allow_file:
+            hits = [h for h in hits if h not in allow_tokens]
+        if hits:
             print(f"{rel}:{i}:{line.strip()}")
 PY
 stale="$(cat "$STALE_OUT")"
