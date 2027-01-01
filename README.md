@@ -166,9 +166,9 @@ $EDITOR scripts/model-config.env   # 改成你 Orca 账号下真实可用的 pro
 ## Quickstart
 
 ```bash
-# <仓库地址> 替换成你拿到仓库链接（例如 https://github.com/<your-org>/orca-dev-team.git）
-git clone <仓库地址> orca-dev-team
-cd orca-dev-team
+# <仓库地址> 替换成你拿到仓库链接（例如 https://github.com/<your-org>/orca-dev-bots.git）
+git clone <仓库地址> orca-dev-bots
+cd orca-dev-bots
 
 # 1) 体检（有任何 FAIL 先按提示修复）
 ./scripts/preflight.sh

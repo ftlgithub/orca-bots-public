@@ -34,7 +34,7 @@ section() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 new_case() { CASE="$1"; printf '\n--- %s ---\n' "$1"; }
 
 # --- 临时仓库副本（带当前工作区改动，独立 commit 后供 linked/detached worktree 使用）---
-TREPO="$WORK/github/orca-dev-team"
+TREPO="$WORK/github/orca-dev-bots"
 mkdir -p "$TREPO"
 ( cd "$ROOT" && git ls-files -z | tar --null -T - -cf - ) | tar -xf - -C "$TREPO"
 git -C "$TREPO" init -q -b main

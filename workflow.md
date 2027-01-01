@@ -314,7 +314,7 @@ smoke 票的 `## QA Evidence` 写 `PASS (smoke)` 与 `**范围：** smoke`；合
 | 旁路 Bot | `~/.orca/bots/{architect,chief,design}-butler/`（SOUL + phases + refs；architect/design 按需无项目 automation，chief 跑全局 automation） |
 | 方法与技能 | `~/.agents/skills/`（`grilling` / `to-spec` / `to-tickets`，仓库 `shared/skills/` 自带，`install-skills.sh` 安装）、`~/.config-v2/opencode/skills/`（`poteto-mode` 可选/已不再强制）；全局，`sync-runtime.sh` 不同步 |
 | Bot 共享参考 | `~/.orca/bots/<name>/refs/*.md`（按需读） |
-| 草稿与手册 | `orca-dev-team/`（本仓库） |
+| 草稿与手册 | `orca-dev-bots/`（本仓库） |
 | 定时扫描 | Orca automation（每项目 5 条扫描 + 全局 chief/告警/watcher 守护） |
 | 事件加速 / 停滞观察 | `~/.orca/ticket-watch/<slug>.conf` + `ticket-watch.sh`；`stall-watch.sh` + `stall.conf`（只读，不改票） |
 | 扫描 precheck | `~/.orca/bin/scan-claim.sh`、`dev-precheck.sh`（仓库 `scripts/` 为源，`sync-runtime.sh` 装入） |

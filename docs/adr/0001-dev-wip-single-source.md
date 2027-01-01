@@ -4,7 +4,7 @@
 |---|---|
 | 状态 | Accepted（2026-12-29） |
 | 日期 | 2026-12-29（公开仓移植日期） |
-| 适用范围 | 公开仓 `orca-dev-team` 的 dev 并发闸门（`scripts/predicates.sh`、`scripts/dev-precheck.sh`、`dev-butler/scripts/plan-gate.sh`、`dev-butler/scripts/dispatch-once.sh`）与 `chief-butler/refs/plan-contract.md`；外部编辑面是同一契约的可选适配器（只读展示 + 只写两类行） |
+| 适用范围 | 公开仓 `orca-dev-bots` 的 dev 并发闸门（`scripts/predicates.sh`、`scripts/dev-precheck.sh`、`dev-butler/scripts/plan-gate.sh`、`dev-butler/scripts/dispatch-once.sh`）与 `chief-butler/refs/plan-contract.md`；外部编辑面是同一契约的可选适配器（只读展示 + 只写两类行） |
 
 ## 背景
 
