@@ -23,7 +23,12 @@ for f in "$LAUNCHER" "$HEALTH" "$ROLLBACK" "$SYNC"; do
 done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/runtime-ops-test.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+SB_PID=""
+cleanup_work() {
+  if [ -n "$SB_PID" ]; then kill "$SB_PID" 2>/dev/null; wait "$SB_PID" 2>/dev/null || true; fi
+  rm -rf "$WORK"
+}
+trap cleanup_work EXIT
 NOW="$(date +%s)"
 
 PASS=0
@@ -627,7 +632,7 @@ expect_out 'pipeline' '报出缺失的启动器'
 CASE='sync-install'
 run_sync
 expect_rc 0 '安装成功退出 0'
-for tool in effective.sh runtime-health.sh runtime-rollback.sh notify.sh scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh ticket-watch.sh post-merge-followup.sh pipeline; do
+for tool in effective.sh runtime-health.sh runtime-rollback.sh notify.sh scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh ticket-watch.sh post-merge-followup.sh share-bots.py pipeline; do
   if [ -x "$BIN/$tool" ]; then ok "$tool 已安装且可执行"; else bad "$tool 已安装且可执行" "$BIN/$tool"; fi
 done
 REPO_SHA="$(shasum -a 256 "$SREPO/scripts/ticket-watch.sh" | awk '{print $1}')"
@@ -680,6 +685,187 @@ expect_rc 1 '运行版缺可执行位时 --check 失败'
 expect_out '可执行位' '报出可执行位问题'
 
 # ===========================================================================
+section '4b. share-bots：list / check / refresh（假 runtime socket + 本地 share fixture）'
+
+CASE='share-bots-setup'
+SBROOT="$WORK/share-bots"
+SBHOME="$SBROOT/home"
+SBSOCK="$SBROOT/runtime.sock"
+SBREQ="$SBROOT/requests.jsonl"
+mkdir -p "$SBHOME/Library/Application Support/orca" "$SBHOME/.orca" "$SBROOT/share/v1/bot-shares"
+cat > "$SBROOT/server.py" <<'PY'
+import json
+import os
+import socket
+import sys
+
+sock_path, log_path = sys.argv[1], sys.argv[2]
+if os.path.exists(sock_path):
+    os.unlink(sock_path)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(16)
+
+def share(sid, name, url, pinned):
+    return {"id": sid, "name": name, "url": url, "pinnedVersionId": pinned, "canonical": True}
+
+def handle(req):
+    method = req.get("method")
+    params = req.get("params") or {}
+    if method == "bots.list":
+        return {"ok": True, "result": {"bots": [
+            {"id": "chief-butler", "name": "chief-butler"},
+            {"id": "dev-butler", "name": "dev-butler"},
+            {"id": "qa-butler", "name": "qa-butler"},
+            {"id": "merge-butler", "name": "merge-butler"},
+        ]}}
+    if method == "bots.share.status":
+        return {"ok": True, "result": {"status": "ok", "value": [
+            share("share-chief", "bot-chiefbutler", "https://share.orca.dev/v1/bot-shares/share-chief", "v1"),
+            share("share-qa", "bot-qabutler", "https://share.orca.dev/v1/bot-shares/share-qa", "v1"),
+            share("share-merge", "bot-mergebutler", "https://share.orca.dev/v1/bot-shares/share-merge", "v1"),
+        ]}}
+    if method == "bots.share.prepare":
+        return {"ok": True, "result": {"candidate": {
+            "candidateId": "cand-" + params.get("botId", "x"),
+            "botDigest": "digest-new",
+            "files": [{"path": "SOUL.md", "size": 10}],
+            "flags": [],
+            "bot": {
+                "skills": [{"name": "bot-runtime-ops"}],
+                "schedules": [{"name": "s1", "rrule": "FREQ=DAILY"}],
+                "memory": [],
+            },
+        }}}
+    if method == "bots.share.publish":
+        bot_id = params.get("botId")
+        if bot_id == "qa-butler":
+            return {"ok": True, "result": {"value": {
+                "share": {"url": "https://share.orca.dev/v1/bot-shares/wrong", "pinnedVersionId": "v2"},
+                "version": {"versionId": "v2", "createdAt": "2027-01-01T00:00:00Z"},
+            }}}
+        if bot_id == "merge-butler":
+            return {"ok": True, "result": {"value": {
+                "share": {"url": "https://share.orca.dev/v1/bot-shares/share-merge", "pinnedVersionId": "v2"},
+                "version": {"versionId": "v3", "createdAt": "2027-01-01T00:00:00Z"},
+            }}}
+        return {"ok": True, "result": {"value": {
+            "share": {"url": "https://share.orca.dev/v1/bot-shares/share-chief", "pinnedVersionId": "v2"},
+            "version": {"versionId": "v2", "createdAt": "2027-01-01T00:00:00Z"},
+        }}}
+    return {"ok": False, "error": {"message": "unknown method " + str(method)}}
+
+while True:
+    conn, _ = srv.accept()
+    data = b""
+    while b"\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    if data:
+        req = json.loads(data.decode().split("\n")[0])
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(req) + "\n")
+        conn.sendall((json.dumps(handle(req)) + "\n").encode())
+    conn.close()
+PY
+python3 "$SBROOT/server.py" "$SBSOCK" "$SBREQ" &
+SB_PID=$!
+i=0
+while [ ! -S "$SBSOCK" ] && [ "$i" -lt 50 ]; do i=$((i + 1)); sleep 0.1; done
+if [ -S "$SBSOCK" ]; then ok '假 runtime unix socket 就绪'; else bad '假 runtime unix socket 就绪' "$SBSOCK"; fi
+printf '{"transports":[{"kind":"unix","endpoint":"%s"}],"authToken":"test-token"}\n' "$SBSOCK" > "$SBHOME/Library/Application Support/orca/orca-runtime.json"
+cat > "$SBHOME/.orca/bot-share.local.json" <<'JSON'
+{"bots":{"chief-butler":{"selection":{"skills":["bot-runtime-ops"],"schedules":["auto-1"]}}}}
+JSON
+printf '{"share":{"version":{"packageDigest":"digest-old"}}}\n' > "$SBROOT/share/v1/bot-shares/share-chief"
+
+run_share() {
+  OUT="$(HOME="${SB_HOME:-$SBHOME}" ORCA_SHARE_BASE_URL="file://$SBROOT/share" \
+    python3 "$ROOT/scripts/share-bots.py" "$@" 2>"$WORK/.sberr")"
+  RC=$?
+  ERRM="$(cat "$WORK/.sberr")"
+  [ "$VERBOSE" = 1 ] && printf 'rc=%s\nSTDOUT:\n%s\nSTDERR:\n%s\n' "$RC" "$OUT" "$ERRM"
+}
+
+CASE='share-bots-list'
+run_share list
+expect_rc 0 'list 成功'
+expect_out 'chief-butler.*share-chief.*https://share\.orca\.dev/v1/bot-shares/share-chief' 'list 列出已有分享与 URL'
+expect_out 'dev-butler.*not shared' 'list 标出未分享 Bot'
+
+CASE='share-bots-check-config'
+run_share check
+expect_rc 0 'check 成功'
+expect_out 'chief-butler: CHANGED' 'check 对比公网 digest 报 CHANGED'
+expect_out 'share=share-chief' 'check 输出 share id'
+if python3 - "$SBREQ" <<'PY'
+import json
+import sys
+reqs = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+prep = [r for r in reqs if r.get("method") == "bots.share.prepare"]
+p = prep[-1].get("params", {})
+assert p.get("botId") == "chief-butler", p
+assert p.get("skills") == ["bot-runtime-ops"], p
+assert p.get("schedules") == ["auto-1"], p
+assert "localOnly" not in p, p
+PY
+then ok 'check 读取 per-bot 配置且 prepare 不带 localOnly'
+else bad 'check 读取 per-bot 配置且 prepare 不带 localOnly' "$(tail -1 "$SBREQ" 2>/dev/null)"; fi
+
+CASE='share-bots-refresh-dry-run'
+BEFORE_PUBLISH="$(grep -c 'bots.share.publish' "$SBREQ" 2>/dev/null || true)"
+run_share refresh chief-butler --dry-run
+expect_rc 0 'refresh --dry-run 成功'
+expect_out 'dry-run: not published' 'dry-run 明确不发布'
+AFTER_PUBLISH="$(grep -c 'bots.share.publish' "$SBREQ" 2>/dev/null || true)"
+if [ "$BEFORE_PUBLISH" = "$AFTER_PUBLISH" ]; then ok 'dry-run 不调用 publish'; else bad 'dry-run 不调用 publish' "before=$BEFORE_PUBLISH after=$AFTER_PUBLISH"; fi
+
+CASE='share-bots-default-selection'
+SBHOME2="$SBROOT/home2"
+mkdir -p "$SBHOME2/Library/Application Support/orca"
+printf '{"transports":[{"kind":"unix","endpoint":"%s"}],"authToken":"test-token"}\n' "$SBSOCK" > "$SBHOME2/Library/Application Support/orca/orca-runtime.json"
+SB_HOME="$SBHOME2" run_share refresh chief-butler --dry-run
+expect_rc 0 '无配置时用默认选择成功'
+if python3 - "$SBREQ" <<'PY'
+import json
+import sys
+reqs = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+prep = [r for r in reqs if r.get("method") == "bots.share.prepare"]
+p = prep[-1].get("params", {})
+assert p == {"botId": "chief-butler"}, p
+PY
+then ok '无配置时 prepare 只传 botId（Orca 默认选择）'
+else bad '无配置时 prepare 只传 botId（Orca 默认选择）' "$(tail -1 "$SBREQ" 2>/dev/null)"; fi
+
+CASE='share-bots-refresh-publish'
+run_share refresh chief-butler
+expect_rc 0 'refresh publish 成功'
+expect_out 'updated https://share\.orca\.dev/v1/bot-shares/share-chief' 'publish 后输出原 URL'
+if python3 - "$SBREQ" <<'PY'
+import json
+import sys
+reqs = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+pub = [r for r in reqs if r.get("method") == "bots.share.publish"]
+p = pub[-1].get("params", {})
+assert p.get("link") == {"shareId": "share-chief", "expectedVersionId": "v1"}, p
+assert "localOnly" not in p, p
+PY
+then ok 'publish 带原 shareId/expectedVersionId 且不带 localOnly'
+else bad 'publish 带原 shareId/expectedVersionId 且不带 localOnly' "$(tail -1 "$SBREQ" 2>/dev/null)"; fi
+
+CASE='share-bots-refresh-url-guard'
+run_share refresh qa-butler
+expect_rc 1 'publish 返回不同 URL 时失败'
+expect_err 'URL changed unexpectedly' '报出 URL 变化'
+
+CASE='share-bots-refresh-pinned-guard'
+run_share refresh merge-butler
+expect_rc 1 'publish 返回 pinnedVersionId 不一致时失败'
+expect_err 'pinned version mismatch' '报出 pinned 版本不一致'
+
+# ===========================================================================
 section '5. init-project 的 plist / zshrc gateway 指向当前 ticket-watch.sh 且幂等'
 
 CASE='watcher-wiring'
@@ -696,7 +882,7 @@ mkdir -p "$WHOME/.orca/ticket-watch" "$WHOME/Library/LaunchAgents" "$WBIN" "$WWO
 : > "$WHOME/.zshrc"
 printf '{"ok":true,"result":{"automations":[]}}\n' > "$WSTATE"
 for t in scan-claim.sh scan-claim-lock.sh scan-claim-effective.sh scan-claim-claim.sh scan-claim-json.py predicates.sh model-config.env report-classify.sh review-gate.sh qa-tier.sh dev-precheck.sh chief-precheck.sh ticket-brief.sh effective.sh \
-         runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh post-merge-followup.sh pipeline; do
+         runtime-health.sh runtime-rollback.sh notify.sh zombie-reap.sh shadow-watch.sh ticket-watch.sh stall-watch.sh stall-notify.sh post-merge-followup.sh share-bots.py pipeline; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$WBIN/$t"; chmod +x "$WBIN/$t"
 done
 printf '#!/usr/bin/env bash\ncase " $* " in *" --once "*) exit 0 ;; esac\nexit 0\n' > "$WBIN/ticket-watch.sh"

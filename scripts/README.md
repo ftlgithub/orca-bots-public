@@ -34,7 +34,7 @@ scripts/
 └── tests/                    所有测试（test-*.sh、test_isolation_lib.sh、test-all.sh、test-scripts-index.sh）
 ```
 
-运行时部署只由 `scripts/sync-runtime.sh` 的 `RUNTIME_TOOLS` 驱动（当前 25 项，见下表“部署”列）。`init-project.sh`、`sync-project.sh`、`register-project.sh`、`sync-runtime.sh`、`check-bot-icons.sh`、`scan-compare.sh`、`gate-a-shadow.sh`、`ticket.sh` 与整个 `scripts/tests/` **不**部署到 `~/.orca/bin`；`ticket.sh`/`predicates.sh` 由 `register-project.sh`/`init-project.sh`/`sync-project.sh` 复制到项目 `scripts/`（四仓副本由 `test-acceptance.sh` 校验 sha256 一致）。
+运行时部署只由 `scripts/sync-runtime.sh` 的 `RUNTIME_TOOLS` 驱动（当前 26 项，见下表“部署”列）。`init-project.sh`、`sync-project.sh`、`register-project.sh`、`sync-runtime.sh`、`check-bot-icons.sh`、`scan-compare.sh`、`gate-a-shadow.sh`、`ticket.sh` 与整个 `scripts/tests/` **不**部署到 `~/.orca/bin`；`ticket.sh`/`predicates.sh` 由 `register-project.sh`/`init-project.sh`/`sync-project.sh` 复制到项目 `scripts/`（四仓副本由 `test-acceptance.sh` 校验 sha256 一致）。
 
 ## 逐脚本一览表
 
@@ -67,6 +67,7 @@ scripts/
 | `scripts/gate-a-shadow.sh` | S3 门禁 A shadow 对比：ref 基线 vs 线上 automation/transfer/write，写 switch-log | `shadow-watch.sh`、人工 | 否 | shadow / effective |
 | `scripts/runtime-health.sh` | 每日运行时健康检查 + `--check` 模型单一源比对 | automation / 人工 | 是 | ops |
 | `scripts/runtime-rollback.sh` | 配置回滚：revert 选定 `pipeline.yaml` 提交、push、写 switch-log | 人工触发 | 是 | ops |
+| `scripts/share-bots.py` | 原地刷新已有 Orca Bot 分享链接（`list`/`check`/`refresh`，URL 不变；读取 `~/.orca/bot-share.local.json` 的 per-bot 选择） | 人工（重新导出 Bot 时） | 是 | ops |
 | `scripts/zombie-reap.sh` | 清理「turn 已结束仍续租」的僵尸 session（连续两次命中才 TERM） | launchd（`local.orca.zombie-reap`，每 600s） | 是 | ops |
 | `scripts/sync-runtime.sh` | 同步 SOUL/phases/refs/scripts/shared 到 `~/.orca/bots`，按 `RUNTIME_TOOLS` 装 `~/.orca/bin` | 人工、`test-runtime-ops.sh` | 否 | 部署 / setup |
 | `scripts/preflight.sh` | 安装前体检：orca/工具/登录/模型配置/技能/运行时，逐项 PASS/WARN/FAIL 与修复命令 | 人工、`bootstrap.sh` | 否 | 部署 / setup |
