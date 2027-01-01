@@ -9,7 +9,7 @@
 #   ./scripts/register-project.sh remove <slug>    # 删除一行
 #
 # 选项：
-#   --dry-run            只打印结果，不写注册表、不复制文件
+#   --dry-run            只打印结果，不写注册表、不复制文件（打印会执行的 orca repo add --path）
 #   --allow-incomplete   允许缺 .scratch/、handoff.md 或 ticket.sh（只警告）
 #   --strict             把警告也当失败（配合 add 使用）
 #
@@ -22,6 +22,8 @@
 #                        add 时若项目缺 scripts/ticket.sh，会从这里复制并 chmod +x
 #   ORCA_PREDICATES_SH   默认 <本仓库>/scripts/predicates.sh（共享 predicate 单一源）
 #                        add 时把 predicates.sh 随 ticket.sh 复制到 <project>/scripts/
+#   ORCA_CMD             默认 orca；add 写注册表成功后用它登记 Orca repo registry
+#                        （orca repo list --json 按 path 跳过已存在；失败只 WARN + 手动命令）
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -35,6 +37,7 @@ else
   TICKET_SH_SRC="$(cd "$REPO_ROOT/.." && pwd)/pstack-opencode/scripts/ticket.sh"
 fi
 PREDICATES_SH_SRC="${ORCA_PREDICATES_SH:-$REPO_ROOT/scripts/predicates.sh}"
+ORCA_CMD="${ORCA_CMD:-orca}"
 
 usage() {
   awk 'NR > 1 && /^set -euo/{exit} NR > 1 {sub(/^# ?/, ""); print}' "$0"
@@ -238,6 +241,62 @@ install_ticket_sh() {
   ok "已安装 scripts/ticket.sh（来源：${TICKET_SH_SRC}）"
 }
 
+ensure_orca_repo() { # <绝对路径> <dry_run:0|1>；返回 0 不阻断主流程
+  local path="$1" dry="${2:-0}" abs list_out rc
+  case "$path" in
+    /*) abs="$path" ;;
+    *) abs="$(cd "$path" 2>/dev/null && pwd -P || printf '%s' "$path")" ;;
+  esac
+  if [ "$dry" -eq 1 ]; then
+    echo "  → （dry-run）会执行 orca repo add --path $abs"
+    return 0
+  fi
+  if ! command -v "$ORCA_CMD" >/dev/null 2>&1; then
+    echo "  WARN: 找不到 orca 命令，未登记 Orca repo registry；手工执行：orca repo add --path $abs"
+    return 0
+  fi
+  if ! list_out="$("$ORCA_CMD" repo list --json 2>/dev/null)"; then
+    echo "  WARN: orca repo list --json 失败，未登记 Orca repo registry；手工执行：orca repo add --path $abs"
+    return 0
+  fi
+  if printf '%s' "$list_out" | python3 -c '
+import json, os, sys
+
+target = os.path.realpath(os.path.normpath(sys.argv[1]))
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    sys.exit(2)
+repos = (doc.get("result") or {}).get("repos") if isinstance(doc, dict) else None
+if not isinstance(repos, list):
+    sys.exit(2)
+for r in repos:
+    if not isinstance(r, dict):
+        continue
+    p = r.get("path")
+    if not isinstance(p, str) or not p:
+        continue
+    if os.path.realpath(os.path.normpath(p)) == target:
+        sys.exit(0)
+sys.exit(1)
+' "$abs"; then
+    echo "  ✓ Orca repo 已登记，跳过：$abs"
+    return 0
+  else
+    rc=$?
+    if [ "$rc" -ne 1 ]; then
+      echo "  WARN: 无法解析 orca repo list --json 输出；手工执行：orca repo add --path $abs"
+      return 0
+    fi
+  fi
+  if "$ORCA_CMD" repo add --path "$abs" >/dev/null 2>&1; then
+    echo "  ✓ 已登记 Orca repo：$abs"
+  else
+    echo "  WARN: orca repo add 失败；手工执行：orca repo add --path $abs"
+  fi
+  return 0
+}
+
 validate_project() {
   local slug="$1" path="$2" remote="$3" branch="$4"
   local top actual_remote
@@ -369,6 +428,7 @@ case "$cmd" in
       echo
       echo "（dry-run）将写入："
       echo "$row"
+      ensure_orca_repo "$path" 1
       exit 0
     fi
 
@@ -378,6 +438,7 @@ case "$cmd" in
       echo
       echo "✓ 已写入 $REGISTRY"
       echo "$row"
+      ensure_orca_repo "$path" 0
     else
       echo "✗ 写注册表失败（退出码 ${status}）" >&2
       exit 1

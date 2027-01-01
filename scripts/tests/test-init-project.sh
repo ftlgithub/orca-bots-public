@@ -49,8 +49,10 @@ mkdir -p "$HOME" "$ORCA_BIN_DIR" "$WORK/bin" "$WORK/stub"
 
 export STUB_CALLS="$WORK/calls.log"
 export STUB_STATE="$WORK/orca-state.json"
+export STUB_REPOS_FILE="$WORK/orca-repos.json"
 : > "$STUB_CALLS"
 printf '{"ok":true,"result":{"automations":[]}}\n' > "$STUB_STATE"
+printf '{"ok":true,"result":{"repos":[]}}\n' > "$STUB_REPOS_FILE"
 
 # 桩 orca：automations list --json / automations create
 cat > "$WORK/bin/orca" <<'STUB'
@@ -66,6 +68,36 @@ try:
 except Exception:
     state = {"ok": True, "result": {"automations": []}}
 autos = state["result"]["automations"]
+
+if args[:2] == ["repo", "list"]:
+    try:
+        print(open(os.environ["STUB_REPOS_FILE"], encoding="utf-8").read().strip())
+    except Exception:
+        print(json.dumps({"ok": True, "result": {"repos": []}}))
+    sys.exit(0)
+
+if args[:2] == ["repo", "add"]:
+    path = ""
+    i = 2
+    while i < len(args):
+        if args[i] == "--path" and i + 1 < len(args):
+            path = args[i + 1]
+            i += 2
+        else:
+            i += 1
+    repos_path = os.environ["STUB_REPOS_FILE"]
+    try:
+        doc = json.load(open(repos_path, encoding="utf-8"))
+    except Exception:
+        doc = {"ok": True, "result": {"repos": []}}
+    repos = doc.setdefault("result", {}).setdefault("repos", [])
+    if not any(r.get("path") == path for r in repos if isinstance(r, dict)):
+        repos.append({"path": path})
+    json.dump(doc, open(repos_path, "w", encoding="utf-8"), ensure_ascii=False)
+    with open(calls_path, "a", encoding="utf-8") as fh:
+        fh.write("repo-add\t%s\n" % path)
+    print("added " + path)
+    sys.exit(0)
 
 if args[:2] == ["automations", "list"]:
     print(json.dumps(state, ensure_ascii=False))
@@ -210,6 +242,8 @@ run demo-proj "$PROJ" --dry-run
 grep -q '^sync .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 sync-runtime 传了 --dry-run' || bad 'dry-run 应给 sync-runtime 传 --dry-run'
 grep -q '^register .*--dry-run' "$STUB_CALLS" && ok 'dry-run 给 register 传了 --dry-run' || bad 'dry-run 应给 register 传 --dry-run'
 grep -q '^create' "$STUB_CALLS" && bad 'dry-run 不应建 automation' || ok 'dry-run 未建 automation'
+grep -q '会执行 orca repo add --path' <<<"$OUT" && ok 'dry-run 提示会执行 orca repo add --path' || bad 'dry-run 缺 orca repo add 提示' "$OUT"
+grep -q '^repo-add' "$STUB_CALLS" && bad 'dry-run 不应调用 orca repo add' || ok 'dry-run 未调用 orca repo add'
 [ -e "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist" ] && bad 'dry-run 不应写 plist' "$(plist_detail "$ORCA_LAUNCH_AGENTS_DIR/local.orca.ticket-watch.demo-proj.plist")" || ok 'dry-run 未写 plist'
 
 # --- 真实运行（--no-start）--------------------------------------------------
@@ -244,10 +278,14 @@ grep -qx 'default_branch=main' "$CONF" 2>/dev/null && ok 'conf 默认写 default
 grep -q 'orca ticket-watch gateway' "$ORCA_ZSH_GATEWAY_FILE" && ok '追加 zshrc 网关块' || bad '应追加 zshrc 网关块'
 grep -Fq "\"$WORK/stub/ticket-watch.sh\" --config" "$ORCA_ZSH_GATEWAY_FILE" && ok 'zshrc 网关指向当前 WATCH_BIN' || bad 'zshrc 网关未指向当前脚本' "$(grep -n 'ticket-watch.sh' "$ORCA_ZSH_GATEWAY_FILE")"
 grep -q '^watch ' "$STUB_CALLS" && bad '--no-start 不应启动 watcher' || ok '--no-start 未启动 watcher'
+grep -qx 'autostart=0' "$CONF" 2>/dev/null && ok '--no-start conf 写 autostart=0' || bad '--no-start conf 缺 autostart=0' "$(cat "$CONF" 2>/dev/null)"
+grep -q "^repo-add	$PROJ$" "$STUB_CALLS" && ok '登记后调用 orca repo add --path' || bad '未调用 orca repo add --path' "$(calls)"
+grep -q "$PROJ" "$STUB_REPOS_FILE" 2>/dev/null && ok 'Orca repo registry 已含项目路径' || bad 'Orca repo registry 缺项目' "$(cat "$STUB_REPOS_FILE" 2>/dev/null)"
 
 section '幂等重跑'
 new_case '第二次运行'
 BEFORE="$(grep -c '^create' "$STUB_CALLS")"
+REPO_BEFORE="$(grep -c '^repo-add' "$STUB_CALLS")"
 # 篡改已有 gateway 块为旧脚本路径，验证重跑是「原位更新」而不是跳过/追加
 python3 - "$ORCA_ZSH_GATEWAY_FILE" "$WORK/stub/ticket-watch.sh" <<'PY'
 import sys
@@ -264,6 +302,7 @@ AFTER="$(grep -c '^create' "$STUB_CALLS")"
 grep -Fq "\"$WORK/stub/ticket-watch.sh\" --config" "$ORCA_ZSH_GATEWAY_FILE" && ok '重跑更新 gateway 指向当前脚本' || bad '重跑未更新 gateway 脚本路径'
 grep -q '/old/bin/ticket-watch.sh' "$ORCA_ZSH_GATEWAY_FILE" && bad 'gateway 旧路径已清掉' || ok 'gateway 旧路径已清掉'
 grep -q '已更新 .*ticket-watch 网关块' <<<"$OUT" && ok '输出写明原位更新 gateway 块' || bad '输出应写明更新 gateway 块' "$OUT"
+[ "$(grep -c '^repo-add' "$STUB_CALLS")" -eq "$REPO_BEFORE" ] && ok 'Orca repo 已存在时跳过再次 add' || bad 'Orca repo 已存在时不应重复 add' "$(grep '^repo-add' "$STUB_CALLS")"
 
 # --- 网关块只喂 ticket-watch 该吃的 conf --------------------------------------
 section '网关块跳过 stall.conf'
@@ -305,6 +344,7 @@ OUT="$(PATH="$WORK/bin:$PATH" ORCA_ZSH_GATEWAY_FILE="$GW_GATEWAY" INIT_TICKET_WA
 GW_HOME="$WORK/gw-home"
 mkdir -p "$GW_HOME/.orca/ticket-watch"
 printf 'project=%s\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/demo.conf"
+printf 'project=%s\nautostart=0\n' "$GW_PROJ" > "$GW_HOME/.orca/ticket-watch/auto-off.conf"
 printf 'renotify_seconds=1800\n' > "$GW_HOME/.orca/ticket-watch/stall.conf"
 GW_CALLS="$WORK/gw-calls.log"
 : > "$GW_CALLS"
@@ -313,6 +353,7 @@ for _i in 1 2 3 4 5 6 7 8 9 10; do grep -q 'demo\.conf' "$GW_CALLS" 2>/dev/null 
 sleep 0.3
 grep -q 'demo\.conf' "$GW_CALLS" && ok '普通项目 conf 仍被拉起' || bad '普通项目 conf 未被拉起' "$(cat "$GW_CALLS" 2>/dev/null; cat "$WORK/gw-zsh.log")"
 grep -q 'stall\.conf' "$GW_CALLS" && bad 'stall.conf 不应被拉起' "$(cat "$GW_CALLS")" || ok 'stall.conf 未被拉起'
+grep -q 'auto-off\.conf' "$GW_CALLS" && bad 'autostart=0 的 conf 不应被拉起' "$(cat "$GW_CALLS")" || ok 'autostart=0 的 conf 未被拉起'
 [ "$(grep -c '^# >>> orca ticket-watch gateway' "$GW_GATEWAY")" -eq 1 ] && ok '生成的块标记齐全（可原位更新）' || bad '生成的块标记缺失'
 for _pid in $(pgrep -f "ticket-watch.sh --config $GW_HOME" 2>/dev/null || true); do kill "$_pid" 2>/dev/null || true; done
 
@@ -370,7 +411,31 @@ new_case 'watcher none'
 run none-proj "$PROJ" --no-watcher
 [ "$RC" -eq 0 ] && ok 'exit 0' || bad 'exit 0' "rc=$RC $OUT"
 [ -f "$ORCA_TICKET_WATCH_DIR/none-proj.conf" ] && ok '仍写 conf' || bad '应写 conf'
+grep -qx 'autostart=0' "$ORCA_TICKET_WATCH_DIR/none-proj.conf" 2>/dev/null && ok '--no-watcher conf 写 autostart=0' || bad '--no-watcher conf 缺 autostart=0' "$(cat "$ORCA_TICKET_WATCH_DIR/none-proj.conf" 2>/dev/null)"
 grep -q '^watch ' "$STUB_CALLS" && bad '--no-watcher 不应启动' || ok '--no-watcher 未启动'
+
+new_case 'watcher auto 不写 autostart=0'
+: > "$STUB_CALLS"
+AUTO_PROJ="$WORK/repo/auto-proj"
+mkproj "$AUTO_PROJ"
+run auto-proj "$AUTO_PROJ"
+[ "$RC" -eq 0 ] && ok 'auto watcher exit 0' || bad 'auto watcher exit 0' "rc=$RC $OUT"
+AUTO_CONF="$ORCA_TICKET_WATCH_DIR/auto-proj.conf"
+grep -qx 'autostart=0' "$AUTO_CONF" 2>/dev/null && bad 'auto watcher 不应写 autostart=0' "$(cat "$AUTO_CONF")" || ok 'auto watcher conf 无 autostart=0'
+
+new_case '--sync 保留既有 autostart=0 且不拉起'
+PRESERVE_PROJ="$WORK/repo/preserve-proj"
+mkproj "$PRESERVE_PROJ"
+run preserve-proj "$PRESERVE_PROJ" --watcher none
+[ "$RC" -eq 0 ] && ok 'preserve 初始 none exit 0' || bad 'preserve 初始 none exit 0' "rc=$RC $OUT"
+PRESERVE_CONF="$ORCA_TICKET_WATCH_DIR/preserve-proj.conf"
+grep -qx 'autostart=0' "$PRESERVE_CONF" 2>/dev/null && ok '初始 none 写 autostart=0' || bad '初始 none 缺 autostart=0' "$(cat "$PRESERVE_CONF" 2>/dev/null)"
+: > "$STUB_CALLS"
+run preserve-proj "$PRESERVE_PROJ" --sync
+[ "$RC" -eq 0 ] && ok '--sync 保留 autostart exit 0' || bad '--sync 保留 autostart exit 0' "rc=$RC $OUT"
+grep -qx 'autostart=0' "$PRESERVE_CONF" 2>/dev/null && ok '--sync 后 conf 仍保留 autostart=0' || bad '--sync 丢了 autostart=0' "$(cat "$PRESERVE_CONF" 2>/dev/null)"
+grep -q '^watch ' "$STUB_CALLS" && bad '--sync 不应拉起 autostart=0 的 watcher' "$(cat "$STUB_CALLS")" || ok '--sync 未拉起 autostart=0 watcher'
+grep -q '^launchctl bootstrap' "$STUB_CALLS" && bad '--sync 不应 bootstrap autostart=0 watcher' "$(cat "$STUB_CALLS")" || ok '--sync 未 bootstrap autostart=0 watcher'
 
 new_case '.scratch 被忽略'
 IGN_PROJ="$WORK/repo/ignored-proj"

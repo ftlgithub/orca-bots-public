@@ -1,6 +1,8 @@
 # 阶段 4 · MERGE
 
 > 正常路径由 `scripts/merge-once.sh <iid> <repo>` 代跑（含本阶段与后续核对）；`--dry-run` 只解析代码仓、不打合并请求。本文件是失败处理与手动执行的依据。
+>
+> **本地 demo 闭环不 push MR**：票面 `**MR:**` 为 `n/a` / `local` 且 `origin` 是本机路径时，不执行下面的 MR merge / push，按 `phases/scan.md` 第 4 步在默认分支复核 + 本地复测后 `ticket.sh close --local`（本地闭环不 push MR，只提交推送本地默认分支）。
 
 
 ```bash

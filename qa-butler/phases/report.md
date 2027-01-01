@@ -46,6 +46,7 @@
 
 **硬规则：**
 - 正文 ≤ 30 行。原始日志 / HAR / 截图只放链接；缺陷固定五行：环境、步骤、预期、实际、证据。
+- 原始证据链接指向 `~/.orca/qa-evidence/<slug>/<ticket-id>/run-<n>/` 下的文件（票面写绝对路径）；禁止引用 `/tmp`、`/private/var/folders` 临时路径。
 - 有 P0/P1 → 只能 FAIL
 - 有未覆盖的关键场景 → 不能给 PASS，最多 PASS_WITH_RISK 并写明
 - 环境不可用 → BLOCKED，不得默认通过

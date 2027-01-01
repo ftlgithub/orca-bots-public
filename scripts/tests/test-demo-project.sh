@@ -37,7 +37,50 @@ export ORCA_BOT_PROJECTS="$WORK/bot-projects.md"
 export ORCA_BOT_PROJECTS_TEMPLATE="$ROOT/templates/bot-projects.md"
 export SCAN_CLAIM_DIR="$WORK/scan-locks"
 export GIT_CONFIG_NOSYSTEM=1
-mkdir -p "$HOME" "$WORK"
+mkdir -p "$HOME" "$WORK" "$WORK/bin"
+export PATH="$WORK/bin:$PATH"
+export STUB_ORCA_REPOS_FILE="$WORK/orca-repos.json"
+export STUB_ORCA_CALLS="$WORK/orca-calls.log"
+printf '{"ok":true,"result":{"repos":[]}}\n' > "$STUB_ORCA_REPOS_FILE"
+: > "$STUB_ORCA_CALLS"
+cat > "$WORK/bin/orca" <<'STUB'
+#!/usr/bin/env bash
+python3 - "$@" <<'PY'
+import json, os, sys
+args = sys.argv[1:]
+repos_file = os.environ["STUB_ORCA_REPOS_FILE"]
+calls_file = os.environ["STUB_ORCA_CALLS"]
+if args[:2] == ["repo", "list"]:
+    if os.environ.get("STUB_ORCA_LIST_FAIL") == "1":
+        print("list failed", file=sys.stderr)
+        sys.exit(1)
+    try:
+        sys.stdout.write(open(repos_file, encoding="utf-8").read())
+    except Exception:
+        print('{"ok":true,"result":{"repos":[]}}')
+    sys.exit(0)
+if args[:2] == ["repo", "add"]:
+    with open(calls_file, "a", encoding="utf-8") as fh:
+        fh.write("repo-add %s\n" % " ".join(args))
+    if os.environ.get("STUB_ORCA_ADD_FAIL") == "1":
+        print("add failed", file=sys.stderr)
+        sys.exit(1)
+    target = args[args.index("--path") + 1] if "--path" in args and args.index("--path") + 1 < len(args) else ""
+    try:
+        doc = json.load(open(repos_file, encoding="utf-8"))
+    except Exception:
+        doc = {"ok": True, "result": {"repos": []}}
+    repos = doc.setdefault("result", {}).setdefault("repos", [])
+    if not any(isinstance(r, dict) and r.get("path") == target for r in repos):
+        repos.append({"path": target})
+    json.dump(doc, open(repos_file, "w", encoding="utf-8"), ensure_ascii=False)
+    print("added " + target)
+    sys.exit(0)
+print("stub orca unexpected: " + " ".join(args), file=sys.stderr)
+sys.exit(9)
+PY
+STUB
+chmod +x "$WORK/bin/orca"
 
 OUT=""
 RC=0
@@ -173,11 +216,53 @@ OUT="$( (cd "$DEMO" && bash ./scripts/ticket.sh badge --check .scratch/demo/issu
 # ---------------------------------------------------------------------------
 section '4. register-project 兼容（init-project 的前置校验）'
 new_case 'register-project add demo'
+: > "$STUB_ORCA_CALLS"
 OUT="$( (cd "$ROOT" && bash scripts/register-project.sh add demo "$DEMO" main) 2>&1 )"; RC=$?
 [ "$RC" -eq 0 ] && ok 'register-project add exit 0' || bad 'register-project add 应 exit 0' "rc=$RC $OUT"
 grep -Fq "| demo | $DEMO |" "$ORCA_BOT_PROJECTS" 2>/dev/null && ok '注册表写入 demo 行' || bad '注册表缺 demo 行' "$(cat "$ORCA_BOT_PROJECTS" 2>/dev/null)"
+grep -Fq "repo-add repo add --path $DEMO" "$STUB_ORCA_CALLS" && ok '登记成功后调用 orca repo add --path <绝对路径>' || bad '未调用 orca repo add --path' "$(cat "$STUB_ORCA_CALLS" 2>/dev/null)"
+grep -Fq "$DEMO" "$STUB_ORCA_REPOS_FILE" && ok 'stub Orca repo registry 已含项目' || bad 'Orca repo registry 缺项目' "$(cat "$STUB_ORCA_REPOS_FILE")"
 OUT="$( (cd "$ROOT" && bash scripts/register-project.sh check demo) 2>&1 )"; RC=$?
 [ "$RC" -eq 0 ] && ok 'register-project check demo exit 0' || bad 'register-project check demo 应 exit 0' "rc=$RC $OUT"
+
+new_case 'Orca repo 已存在按 path 匹配跳过'
+: > "$STUB_ORCA_CALLS"
+OUT="$( (cd "$ROOT" && bash scripts/register-project.sh add demo "$DEMO" main) 2>&1 )"; RC=$?
+[ "$RC" -eq 0 ] && ok '重复 add exit 0' || bad '重复 add 应 exit 0' "rc=$RC $OUT"
+grep -q '^repo-add' "$STUB_ORCA_CALLS" && bad '已存在时不应再次 orca repo add' "$(cat "$STUB_ORCA_CALLS")" || ok '已存在时跳过 orca repo add'
+grep -q '已登记.*跳过' <<<"$OUT" && ok '输出说明已登记跳过' || bad '输出缺跳过说明' "$OUT"
+
+new_case 'register-project --dry-run 打印 orca repo add'
+DRY_DEMO="$WORK/dry-demo"
+run_create "$DRY_DEMO"
+DRY_REAL="$(cd "$DRY_DEMO" && pwd -P)"
+: > "$STUB_ORCA_CALLS"
+OUT="$( (cd "$ROOT" && bash scripts/register-project.sh add demo-dry "$DRY_DEMO" main --dry-run) 2>&1 )"; RC=$?
+[ "$RC" -eq 0 ] && ok 'dry-run add exit 0' || bad 'dry-run add 应 exit 0' "rc=$RC $OUT"
+grep -Fq "会执行 orca repo add --path $DRY_DEMO" <<<"$OUT" && ok 'dry-run 打印会执行 orca repo add --path' || bad 'dry-run 缺 orca repo add 提示' "$OUT"
+grep -q '^repo-add' "$STUB_ORCA_CALLS" && bad 'dry-run 不应调用 orca repo add' "$(cat "$STUB_ORCA_CALLS")" || ok 'dry-run 未调用 orca repo add'
+! grep -q '^| demo-dry |' "$ORCA_BOT_PROJECTS" 2>/dev/null && ok 'dry-run 未写注册表' || bad 'dry-run 写了注册表'
+
+new_case 'orca repo add 失败只 WARN 不破坏注册表步骤'
+FAIL_DEMO="$WORK/fail-demo"
+run_create "$FAIL_DEMO"
+printf '{"ok":true,"result":{"repos":[]}}\n' > "$STUB_ORCA_REPOS_FILE"
+: > "$STUB_ORCA_CALLS"
+OUT="$( (cd "$ROOT" && STUB_ORCA_ADD_FAIL=1 bash scripts/register-project.sh add demo-fail "$FAIL_DEMO" main) 2>&1 )"; RC=$?
+[ "$RC" -eq 0 ] && ok 'orca repo add 失败仍 exit 0' || bad 'orca repo add 失败不应让 add 失败' "rc=$RC $OUT"
+grep -q 'WARN' <<<"$OUT" && ok 'orca repo add 失败给 WARN' || bad '缺 WARN' "$OUT"
+grep -Fq "orca repo add --path" <<<"$OUT" && ok 'WARN 给出手动命令' || bad '缺手动命令' "$OUT"
+grep -Fq "| demo-fail | $FAIL_DEMO |" "$ORCA_BOT_PROJECTS" 2>/dev/null && ok '注册表仍写入成功' || bad '注册表未写入' "$(cat "$ORCA_BOT_PROJECTS" 2>/dev/null)"
+
+new_case 'orca 不可用只 WARN 不破坏注册表步骤'
+NO_DEMO="$WORK/no-orca-demo"
+run_create "$NO_DEMO"
+: > "$STUB_ORCA_CALLS"
+OUT="$( (cd "$ROOT" && ORCA_CMD="$WORK/no-such-orca" bash scripts/register-project.sh add demo-no-orca "$NO_DEMO" main) 2>&1 )"; RC=$?
+[ "$RC" -eq 0 ] && ok 'orca 不可用仍 exit 0' || bad 'orca 不可用不应让 add 失败' "rc=$RC $OUT"
+grep -q 'WARN' <<<"$OUT" && ok 'orca 不可用给 WARN' || bad '缺 WARN' "$OUT"
+grep -Fq "orca repo add --path" <<<"$OUT" && ok 'orca 不可用给手动命令' || bad '缺手动命令' "$OUT"
+grep -Fq "| demo-no-orca | $NO_DEMO |" "$ORCA_BOT_PROJECTS" 2>/dev/null && ok '注册表仍写入成功' || bad '注册表未写入' "$(cat "$ORCA_BOT_PROJECTS" 2>/dev/null)"
 
 section '5. ~ 展开与只读隔离'
 new_case '~/demo-under-temp-home'

@@ -13,7 +13,7 @@
   - `**结论：** PASS | PASS_WITH_RISK | FAIL | BLOCKED`
   - `**范围：** smoke | full`（T0 必须写 `smoke`，并附 head SHA）
   - 验收矩阵：`| # | 验收标准 | 结果 | 证据 |`（每条验收一行）
-  - 证据：截图 / 录屏 / HAR / 日志的路径或链接；视觉类是「人工清单 + 截图」
+  - 证据：截图 / 录屏 / HAR / 日志的路径或链接；本地原始证据固定落盘 `~/.orca/qa-evidence/<slug>/<ticket-id>/run-<n>/`（机器本地、不入库），票面写**绝对路径**；禁止 `/tmp`、`/private/var/folders`；视觉类是「人工清单 + 截图」
   - `**遗留风险：**`（没有就写「无」）
 - 长跑租约可能已过期：身份由首个动作（`ticket-brief.sh` / `round` / `claim --adopt`）自动记入，过期不影响本人取 `round`、写票、放锁，**不需要先 `renew`**（`renew --round <R> <bot> <项目>` 仅可选自检/续 heartbeat）；收尾 `release <bot> <项目> --round <R>`。
 - 改状态（只在默认分支的共享 checkout 上，不要动 `**Status:**` 行、不要在测试 worktree 里改票）：先取本轮轮次 id `ROUND="$("$HOME/.orca/bin/scan-claim.sh" round qa "<项目绝对路径>")"`（取不到就停，本轮已被回收，让下一轮接手）；勾验收框、写 `## QA Evidence`、覆盖 `## 交接`（阶段 qa → merge；**不得删除或改写 `## Worker Report`**，其中只保留可选 `tests:` 摘要 + `tdd:` / `design-delta:` 核心字段），然后用端口写状态：`scripts/ticket.sh status <id> --node qa --port pass --round "$ROUND" --note "QA PASS" --local .scratch/<slug>/issues`；FAIL → `--port fail`，不可测 → `--port spec`，要人拍板 → `needs-decision` 仍用旧裸状态形式（`scripts/ticket.sh status <id> needs-decision --local .scratch/<slug>/issues`）。脚本校验分支、轮次与转移并自动 commit+push。

@@ -187,15 +187,16 @@ create_global '停滞告警 · chief' chat - '0 4 * * *' - - "$STALL_ALERT_PROMP
 # ---- 3. watcher 守护 -------------------------------------------------------
 say '3/6 watcher 守护 automation'
 
-# precheck：任一 ticket-watch（按 ~/.orca/ticket-watch/*.conf，排除 stall.conf）或 stall-watch 缺失 → exit 0 唤醒；
+# precheck：任一 ticket-watch（按 ~/.orca/ticket-watch/*.conf，排除 stall.conf 与 autostart=0）或 stall-watch 缺失 → exit 0 唤醒；
 # 全部在跑 → exit 1 跳过本轮。动态遍历 conf，新登记的项目不用改 automation。
-GUARD_PRECHECK='/bin/bash -c '\''missing=0; for conf in "$HOME"/.orca/ticket-watch/*.conf; do [ -e "$conf" ] || continue; case "$conf" in */stall.conf) continue;; esac; /usr/bin/pgrep -f "[t]icket-watch\\.sh --config $conf" >/dev/null || missing=1; done; /usr/bin/pgrep -f "[s]tall-watch\\.sh" >/dev/null || missing=1; [ "$missing" -eq 1 ] && exit 0; exit 1'\'''
+GUARD_PRECHECK='/bin/bash -c '\''missing=0; for conf in "$HOME"/.orca/ticket-watch/*.conf; do [ -e "$conf" ] || continue; case "$conf" in */stall.conf) continue;; esac; grep -qE "^autostart=0$" "$conf" 2>/dev/null && continue; /usr/bin/pgrep -f "[t]icket-watch\\.sh --config $conf" >/dev/null || missing=1; done; /usr/bin/pgrep -f "[s]tall-watch\\.sh" >/dev/null || missing=1; [ "$missing" -eq 1 ] && exit 0; exit 1'\'''
 
 WATCHER_GUARD_PROMPT='watcher 守护（自动化补起）：本 run 只在 precheck 发现某个 ticket-watch 或 stall-watch 缺失时被唤醒。只执行下面补齐命令，只补缺失进程，已在跑的一律不动（不 kill、不重启），不改票/锁/其它文件/不发消息：
 
 for conf in "$HOME"/.orca/ticket-watch/*.conf; do
   [ -e "$conf" ] || continue
   case "$conf" in */stall.conf) continue;; esac
+  grep -qE "^autostart=0$" "$conf" 2>/dev/null && continue
   pgrep -f "[t]icket-watch\\.sh --config $conf" >/dev/null || env -u ORCA_AGENT_SESSION_ID -u ORCA_SESSION_ID -u OPENCODE_SESSION_ID -u OPENCODE_CONFIG_CONTENT nohup "$HOME/.orca/bin/ticket-watch.sh" --config "$conf" >> "$HOME/.orca/ticket-watch/gate.log" 2>&1 &
 done
 pgrep -f "[s]tall-watch\\.sh" >/dev/null || env -u ORCA_AGENT_SESSION_ID -u ORCA_SESSION_ID -u OPENCODE_SESSION_ID -u OPENCODE_CONFIG_CONTENT STALL_NOTIFY_CMD="$HOME/.orca/bin/stall-notify.sh" nohup "$HOME/.orca/bin/stall-watch.sh" >> "$HOME/.orca/ticket-watch/stall.out" 2>&1 &

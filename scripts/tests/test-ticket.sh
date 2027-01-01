@@ -238,6 +238,53 @@ expect_out 'error=no-mr' '输出 error=no-mr'
 expect_status 01-a in-review '无 MR 被拦后票面仍 in-review'
 expect_no_write 01-a '无 MR 被拦后票面与 commit 不变'
 
+new_case 'review-gate-local-demo'
+reader
+ticket_mr 01-a in-review 'n/a'
+C="$(date +%s)"
+snapshot review "$C" "$C" '["in-review"]' '{"pass":"review-approved"}' ''
+RG_OUT="$(cd "$P" && bash "$BIN/review-gate.sh" --ticket "$P/.scratch/demo/issues/01-a.md" --repo "$PP" 2>&1)"; RG_RC=$?
+[ "$RG_RC" -eq 0 ] && ok 'review-gate 本地 demo 放行（rc=0）' || bad 'review-gate 本地 demo 应 rc=0' "rc=$RG_RC $RG_OUT"
+printf '%s' "$RG_OUT" | grep -q 'result=ok reason=local-no-mr' && ok '输出 result=ok reason=local-no-mr' || bad '缺 result=ok reason=local-no-mr' "$RG_OUT"
+run_all status 01-a --node review --port pass --round "$C"
+expect_rc 0 'review pass 在本地 demo 上通过'
+expect_status 01-a review-approved '本地 demo review pass → review-approved'
+
+new_case 'review-gate-local-demo-qa-local'
+reader
+ticket_mr 01-a review-approved 'local'
+C="$(date +%s)"
+snapshot qa "$C" "$C" '["review-approved"]' '{"pass":"ready-to-merge"}' ''
+run_all status 01-a --node qa --port pass --round "$C"
+expect_rc 0 'qa pass 在本地 demo（MR: local）上通过'
+expect_status 01-a ready-to-merge '本地 demo qa pass → ready-to-merge'
+
+new_case 'review-gate-hosted-remote-n-a-denied'
+reader
+ticket_mr 01-a in-review 'n/a'
+git -C "$P" remote set-url origin https://github.com/acme/repo.git
+C="$(date +%s)"
+snapshot review "$C" "$C" '["in-review"]' '{"pass":"review-approved"}' ''
+freeze 01-a
+run_all status 01-a --node review --port pass --round "$C"
+expect_rc 1 '真实项目托管 remote + MR: n/a 仍拒绝'
+expect_out 'error=no-mr' '输出 error=no-mr'
+expect_status 01-a in-review '被拒后票面仍 in-review'
+expect_no_write 01-a '被拒后票面与 commit 不变'
+
+new_case 'review-gate-hosted-remote-local-denied'
+reader
+ticket_mr 01-a in-review 'local'
+git -C "$P" remote set-url origin git@github.com:acme/repo.git
+C="$(date +%s)"
+snapshot review "$C" "$C" '["in-review"]' '{"pass":"review-approved"}' ''
+freeze 01-a
+run_all status 01-a --node review --port pass --round "$C"
+expect_rc 1 '真实项目 ssh remote + MR: local 仍拒绝'
+expect_out 'error=no-mr' '输出 error=no-mr'
+expect_status 01-a in-review '被拒后票面仍 in-review'
+expect_no_write 01-a '被拒后票面与 commit 不变'
+
 new_case 'qa-pass'
 reader
 ticket_mr 01-a review-approved 'https://github.com/acme/repo/pull/11'

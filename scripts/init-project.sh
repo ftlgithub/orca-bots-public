@@ -16,6 +16,8 @@
 #                         （TCC 不允许 launchd 读这些目录），否则走 launchd
 #   --no-watcher          同 --watcher none（只写 conf，不拉起常驻）
 #   --no-start            写配置与 plist/zshrc 网关，但不立刻拉起 watcher
+#                         none / no-watcher / no-start 会在 conf 写 autostart=0，
+#                         让 zshrc 网关与全局 watcher 守护跳过该 conf（sync 保留该键）
 #   --nightly             额外建「夜间回归 · <slug>」（qa，每天 02:00）
 #   --allow-incomplete    传给 register-project.sh：缺 .scratch / handoff 只警告
 #   --sync                刷新已登记项目：覆盖项目 scripts/ticket.sh+predicates.sh，
@@ -27,7 +29,8 @@
 # 步骤：
 #   1. sync-runtime.sh --project：同步运行工具与 Bot 定义，复制 docs/agents/handoff.md
 #   2. 确保项目有 .scratch/（被 .gitignore 忽略则报错）
-#   3. register-project.sh add：校验并写入 ~/.orca/bot-projects.md，补 scripts/ticket.sh
+#   3. register-project.sh add：校验并写入 ~/.orca/bot-projects.md，补 scripts/ticket.sh；
+#      成功后登记 Orca repo registry（orca repo add --path <绝对路径>，已存在跳过、失败 WARN）
 #   4. 建 5 条 automation：Frontier 扫描 / 待评审扫描 / 待验收扫描 / 待合并扫描 / 退回票分诊
 #      （已存在的同名 automation 跳过，不覆盖；用 orca automations edit 改）
 #   5. 写 ~/.orca/ticket-watch/<slug>.conf（automation UUID、interval=2、log）
@@ -70,6 +73,7 @@ SLUG=""
 PROJECT=""
 BRANCH=""
 WATCHER="auto"
+WATCHER_EXPLICIT=0
 START=1
 NIGHTLY=0
 ALLOW_INCOMPLETE=0
@@ -90,8 +94,9 @@ while [ $# -gt 0 ]; do
     --watcher)
       [ $# -ge 2 ] || die_usage "--watcher 缺少参数"
       case "$2" in auto|zshrc|launchd|none) WATCHER="$2" ;; *) die_usage "--watcher 只能是 auto|zshrc|launchd|none" ;; esac
+      WATCHER_EXPLICIT=1
       shift 2 ;;
-    --no-watcher) WATCHER="none"; shift ;;
+    --no-watcher) WATCHER="none"; WATCHER_EXPLICIT=1; shift ;;
     --no-start) START=0; shift ;;
     --nightly) NIGHTLY=1; shift ;;
     --allow-incomplete) ALLOW_INCOMPLETE=1; shift ;;
@@ -124,6 +129,62 @@ say() { printf '== %s\n' "$1"; }
 ok() { printf '  ✓ %s\n' "$1"; }
 note() { printf '  · %s\n' "$1"; }
 warn() { printf '  WARN: %s\n' "$1"; }
+
+ensure_orca_repo() { # <项目绝对路径> <dry_run:0|1>；WARN 不阻断已有注册表流程
+  local path="$1" dry="${2:-0}" abs list_out rc
+  case "$path" in
+    /*) abs="$path" ;;
+    *) abs="$(cd "$path" 2>/dev/null && pwd -P || printf '%s' "$path")" ;;
+  esac
+  if [ "$dry" -eq 1 ]; then
+    note "（dry-run）会执行 orca repo add --path $abs"
+    return 0
+  fi
+  if ! command -v "$ORCA_CMD" >/dev/null 2>&1; then
+    warn "找不到 orca 命令，未登记 Orca repo registry；手工执行：orca repo add --path $abs"
+    return 0
+  fi
+  if ! list_out="$("$ORCA_CMD" repo list --json 2>/dev/null)"; then
+    warn "orca repo list --json 失败，未登记 Orca repo registry；手工执行：orca repo add --path $abs"
+    return 0
+  fi
+  if printf '%s' "$list_out" | python3 -c '
+import json, os, sys
+
+target = os.path.realpath(os.path.normpath(sys.argv[1]))
+try:
+    doc = json.load(sys.stdin)
+except Exception:
+    sys.exit(2)
+repos = (doc.get("result") or {}).get("repos") if isinstance(doc, dict) else None
+if not isinstance(repos, list):
+    sys.exit(2)
+for r in repos:
+    if not isinstance(r, dict):
+        continue
+    p = r.get("path")
+    if not isinstance(p, str) or not p:
+        continue
+    if os.path.realpath(os.path.normpath(p)) == target:
+        sys.exit(0)
+sys.exit(1)
+' "$abs"; then
+    note "Orca repo 已登记，跳过：$abs"
+    return 0
+  else
+    rc=$?
+    if [ "$rc" -ne 1 ]; then
+      warn "无法解析 orca repo list --json 输出；手工执行：orca repo add --path $abs"
+      return 0
+    fi
+  fi
+  if "$ORCA_CMD" repo add --path "$abs" >/dev/null 2>&1; then
+    ok "已登记 Orca repo：$abs"
+  else
+    warn "orca repo add 失败；手工执行：orca repo add --path $abs"
+  fi
+  return 0
+}
 
 registry_branch_of() { # <slug>：读注册表已有 default_branch（--sync 保留用）
   [ -f "$REGISTRY" ] || return 0
@@ -215,6 +276,7 @@ reg_flags=()
 [ "$DRY_RUN" -eq 1 ] && reg_flags+=(--dry-run)
 [ "$ALLOW_INCOMPLETE" -eq 1 ] && reg_flags+=(--allow-incomplete)
 "$REGISTER_PROJECT" add "$SLUG" "$PROJECT" "$BRANCH" ${reg_flags[@]+"${reg_flags[@]}"} || exit 1
+ensure_orca_repo "$PROJECT" "$DRY_RUN"
 
 # ---------------------------------------------------------------------------
 say "4/6 建每项目 automation"
@@ -360,8 +422,20 @@ for k in ("dev","review","qa","merge","spec"):
 CONF="$WT_DIR/$SLUG.conf"
 LOG="$WT_DIR/$SLUG.log"
 
+PREV_NO_AUTOSTART=0
+if [ -f "$CONF" ] && grep -qE '^autostart=0[[:space:]]*$' "$CONF" 2>/dev/null; then
+  PREV_NO_AUTOSTART=1
+fi
+NO_AUTOSTART=0
+if [ "$WATCHER" = "none" ] || [ "$START" -eq 0 ]; then
+  NO_AUTOSTART=1
+elif [ "$SYNC_EXISTING" -eq 1 ] && [ "$WATCHER_EXPLICIT" -eq 0 ] && [ "$PREV_NO_AUTOSTART" -eq 1 ]; then
+  NO_AUTOSTART=1
+fi
+
 if [ "$DRY_RUN" -eq 1 ]; then
   note "（dry-run）会写 ${CONF}（project=${PROJECT}，default_branch=${BRANCH}，dev/review/qa/merge/spec=<automation uuid>，interval=2，log=${LOG}）"
+  [ "$NO_AUTOSTART" -eq 1 ] && note "（dry-run）conf 会写 autostart=0（跳过 zshrc 网关与 watcher 守护自动补起）"
 else
   mkdir -p "$WT_DIR"
   ids="$(auto_ids)"
@@ -377,7 +451,11 @@ else
     for k in dev review qa merge spec; do
       printf '%s\n' "$ids" | grep "^$k="
     done
-    printf 'interval=2\nlog=%s\n' "$LOG"
+    printf 'interval=2\n'
+    if [ "$NO_AUTOSTART" -eq 1 ]; then
+      printf 'autostart=0\n'
+    fi
+    printf 'log=%s\n' "$LOG"
   } > "$tmp"
   mv "$tmp" "$CONF"
   ok "已写 $CONF"
@@ -393,9 +471,13 @@ if [ "$WATCHER" = "auto" ]; then
   esac
 fi
 note "watcher 模式：$WATCHER"
+EFFECTIVE_START="$START"
+if [ "$NO_AUTOSTART" -eq 1 ]; then
+  EFFECTIVE_START=0
+fi
 
 if [ "$WATCHER" = "none" ]; then
-  note "跳过常驻（只写配置）；手工启动：$WATCH_BIN --config $CONF"
+  note "跳过常驻（只写配置；conf 已标 autostart=0）；手工启动：$WATCH_BIN --config $CONF"
 else
   [ -f "$WATCH_BIN" ] || die "找不到 ticket-watch.sh：$WATCH_BIN"
   [ "$DRY_RUN" -eq 1 ] || [ -f "$CONF" ] || die "配置不存在：$CONF"
@@ -423,6 +505,8 @@ if [[ "$TERM_PROGRAM" == "Orca" ]]; then
   for _tw_conf in "$HOME"/.orca/ticket-watch/*.conf(N); do
     # stall.conf 归 stall-watch.sh（阈值/冷却配置，没有 project= / automations=），别喂给 ticket-watch
     [[ ${_tw_conf:t} == stall.conf ]] && continue
+    # autostart=0：显式 --watcher none / --no-start 写的不自动拉起标记
+    grep -qx 'autostart=0' "$_tw_conf" 2>/dev/null && continue
     if ! pgrep -f "ticket-watch\.sh --config ${_tw_conf}" >/dev/null 2>&1; then
       nohup "__WATCH_BIN__" --config "$_tw_conf" \
         >> "$HOME/.orca/ticket-watch/gate.log" 2>&1 &
@@ -478,7 +562,7 @@ PYBLOCK
       esac
     fi
 
-    if [ "$START" -eq 1 ]; then
+    if [ "$EFFECTIVE_START" -eq 1 ]; then
       if pgrep -f "ticket-watch\.sh --config $CONF" >/dev/null 2>&1; then
         if [ "$SYNC_EXISTING" -eq 1 ]; then
           if [ "$DRY_RUN" -eq 1 ]; then
@@ -548,7 +632,7 @@ PLIST_EOF
         mv "$PLIST_TMP" "$PLIST"
         ok "已写 plist（指向 ${WATCH_BIN}）：$PLIST"
       fi
-      if [ "$START" -eq 1 ]; then
+      if [ "$EFFECTIVE_START" -eq 1 ]; then
         if [ "$PLIST_CHANGED" -eq 0 ] && [ "$SYNC_EXISTING" -eq 1 ]; then
           launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
           if launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null; then

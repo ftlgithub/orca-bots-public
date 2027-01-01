@@ -84,7 +84,8 @@ old_prefix = "scripts/" + "test-"
 pat = re.compile(re.escape(old_prefix) + r"(?!all\.sh)[A-Za-z0-9_.-]")
 files = subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).decode("utf-8").split("\0")
 for rel in files:
-    if not rel or rel.startswith(".scratch/") or rel.startswith(".git/"):
+    # 历史冒烟记录（docs/demo-smoke-findings-*.md）会引用被检 demo 项目自己的 scripts/test-*.sh，不算本仓旧路径。
+    if not rel or rel.startswith(".scratch/") or rel.startswith(".git/") or rel.startswith("docs/demo-smoke-findings-"):
         continue
     path = os.path.join(root, rel)
     if not os.path.isfile(path):
