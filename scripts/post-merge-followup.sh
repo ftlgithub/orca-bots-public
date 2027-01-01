@@ -28,6 +28,10 @@
 #   POST_MERGE_NOW            epoch 秒，覆盖「现在」（测试用）
 #   POST_MERGE_ORCA_BIN       桩 orca 路径（测试用；缺省 orca）
 #   POST_MERGE_CHECK_TIMEOUT  sync-runtime.sh --check 有界超时秒数（默认 15）
+#   POST_MERGE_REPO_ROOT      仓库根目录（项目内无 scripts/sync-runtime.sh 时回落到 <root>/scripts/sync-runtime.sh，
+#                             并从 <root>/*/SOUL.md 发现 Bot 目录）
+#   POST_MERGE_SYNC_RUNTIME   显式指定 sync-runtime.sh 路径（覆盖项目/仓库发现）
+#   ORCA_BOTS_DIR             透传给 sync-runtime.sh --check 的运行版 Bot 目录（默认 ~/.orca/bots）
 #   ORCA_BOT_PROJECTS         项目注册表路径（默认 ~/.orca/bot-projects.md）
 #
 # 说明：只通知不执行、不改票、不改 any item、不碰 ~/.orca/scan-locks；只写自己的账本与锁。
@@ -59,6 +63,7 @@ import tempfile
 import time
 
 PLACEHOLDER_POST_MERGE = {"", "n/a", "na", "none", "无", "-", "—", "--", "null"}
+TEMPLATE_POST_MERGE = "合入后要做的动作，没有写 n/a"
 B_KEYWORDS = ["部署", "重启", "sync-runtime", "sync-project", "真机", "运行版", "观察窗口", "上线观察"]
 NEGATIONS = ["不需要", "无需", "不用", "不必", "无须", "不"]
 SYNC_PROJECT_SOURCES = {
@@ -487,6 +492,17 @@ def b_line_hits(line):
     return hits
 
 
+def is_placeholder_post_merge(val):
+    norm = re.sub(r"[。．.]+$", "", val).strip().lower()
+    if norm in PLACEHOLDER_POST_MERGE:
+        return True
+    if norm.startswith("<") and norm.endswith(">"):
+        return True
+    if TEMPLATE_POST_MERGE.lower() in norm:
+        return True
+    return False
+
+
 def evaluate_b(ticket_text):
     lines = ticket_text.splitlines()
     explicit_line = None
@@ -498,8 +514,7 @@ def evaluate_b(ticket_text):
             explicit_val = m.group(1).strip()
             break
     if explicit_line is not None:
-        norm = re.sub(r"[。．.]+$", "", explicit_val).strip().lower()
-        if norm not in PLACEHOLDER_POST_MERGE:
+        if not is_placeholder_post_merge(explicit_val):
             return True, [explicit_line], "explicit"
 
     candidates = []
@@ -1110,10 +1125,10 @@ def context_load(state_dir):
         return {}
 
 
-def context_save(state_dir, key, commit, files, files_source):
+def context_save(state_dir, key, commit, files, files_source, ticket_file="", trigger=""):
     if not key:
         return
-    if files_source not in ("files", "commit") and not commit:
+    if files_source not in ("files", "commit") and not commit and not ticket_file and not trigger:
         return
     data = context_load(state_dir)
     entry = {}
@@ -1122,6 +1137,10 @@ def context_save(state_dir, key, commit, files, files_source):
     if files_source == "files":
         entry["files"] = list(files)
         entry["files_source"] = "files"
+    if ticket_file:
+        entry["ticket_file"] = ticket_file
+    if trigger:
+        entry["trigger"] = trigger
     data[key] = entry
     try:
         os.makedirs(state_dir, exist_ok=True)
@@ -1594,7 +1613,8 @@ def process_hit_send(state_dir, ctx, result, existing, now, trigger, from_arg, w
         row["last_attempt"] = now
         ledger_upsert(state_dir, row, warnings)
         return "sent", row, fail_reason, check
-    context_save(state_dir, key, ctx["commit"], ctx["changed_files"], ctx["files_source"])
+    ticket_file_val = ctx.get("ticket_rel") or ctx.get("ticket_abs") or ""
+    context_save(state_dir, key, ctx["commit"], ctx["changed_files"], ctx["files_source"], ticket_file_val, trigger)
     row = dict(sending_row)
     row["state"] = "pending"
     row["msg_id"] = "-"
@@ -1742,6 +1762,8 @@ def cmd_notify(ctx, opts, warnings):
                 "reason": reason,
             }
             ledger_upsert(state_dir, row, ctx["warnings"])
+            ticket_file_val = ctx.get("ticket_rel") or ctx.get("ticket_abs") or ""
+            context_save(state_dir, key, ctx["commit"], ctx["changed_files"], ctx["files_source"], ticket_file_val, opts["trigger"])
             if reason:
                 ctx["warnings"].append("evaluation failed: %s" % reason)
             fields, _, _ = common_eval_fields(ctx, result, "pending", reason)
@@ -1814,18 +1836,28 @@ def build_retry_ctx(project_path, slug, row, ticket_no, token, state_dir, warnin
     ctxdata = context_load(state_dir).get(row["key"], {}) or {}
     if not commit and isinstance(ctxdata.get("commit"), str):
         commit = ctxdata["commit"]
+    ticket_file_arg = ""
+    saved_ticket = ctxdata.get("ticket_file")
+    if isinstance(saved_ticket, str) and saved_ticket:
+        cand = saved_ticket if os.path.isabs(saved_ticket) else os.path.join(project_path, saved_ticket)
+        if os.path.isfile(cand):
+            ticket_file_arg = os.path.abspath(cand)
+    trigger = ctxdata.get("trigger")
+    if trigger not in ("merge", "watch"):
+        trigger = "watch"
     opts = {
         "project": project_path,
         "ticket": ticket_no,
-        "ticket_file": "",
+        "ticket_file": ticket_file_arg,
         "mr": mr_iid or "",
         "commit": commit or "",
         "files": None,
-        "trigger": "watch",
+        "trigger": trigger,
         "from": "",
         "json": False,
     }
-    ctx = build_ctx(opts, project_path, slug, None, ticket_no_override=ticket_no)
+    ctx = build_ctx(opts, project_path, slug, None, ticket_no_override=ticket_no, ticket_file_override=ticket_file_arg)
+    ctx["trigger"] = trigger
     ctx["key"] = row["key"]
     ctx["mr_token"] = token
     if not ctx["mr_iid"] and mr_iid:
@@ -1921,7 +1953,7 @@ def cmd_retry_pending(opts, project_path, slug, row, warnings):
                 else:
                     emit_text(fields, actions=result["actions"], warnings=ctx_warnings)
                 continue
-            status, newrow, extra, check = process_hit_send(state_dir, ctx, result, existing, now, opts["trigger"], opts["from"], warnings)
+            status, newrow, extra, check = process_hit_send(state_dir, ctx, result, existing, now, ctx.get("trigger") or opts["trigger"], opts["from"], warnings)
             fields, _, _ = common_eval_fields(ctx, result, status, newrow.get("reason") if status == "pending" else "-")
             fields += [("state", newrow["state"]), ("attempts", newrow["attempts"]), ("msg_id", newrow["msg_id"]), ("key", key)]
             fields += check_fields(check)

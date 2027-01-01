@@ -60,7 +60,7 @@ setup_case() {
   export STUB_BODY_LOG="$D/body.log"
   unset STUB_ITEMS_JSON STUB_ITEM_LIST_FAIL STUB_SEND_FAIL STUB_SEND_SLEEP STUB_MSG_ID
   unset STUB_CHECK_DRIFT STUB_CHECK_FAIL STUB_CHECK_HANG POST_MERGE_CHECK_TIMEOUT
-  unset POST_MERGE_SYNC_RUNTIME ORCA_BOTS_DIR ORCA_BIN_DIR
+  unset POST_MERGE_SYNC_RUNTIME POST_MERGE_REPO_ROOT ORCA_BOTS_DIR ORCA_BIN_DIR
   : > "$STUB_ORCA_LOG"
   : > "$STUB_BODY_LOG"
   git init -q "$P" 2>/dev/null || true
@@ -163,6 +163,13 @@ expect_no_out() { if printf '%s' "$OUT" | grep -qE -- "$1"; then bad "$2" "stdou
 expect_body() { # <literal> <name>
   if [ -f "$STUB_BODY_LOG" ] && grep -qF -- "$1" "$STUB_BODY_LOG"; then ok "$2"; else bad "$2" "handoff 正文没有：$1；body=$(tr '\n' '|' < "$STUB_BODY_LOG" 2>/dev/null | head -c 500)"; fi
 }
+expect_last_body() { # <literal> <name> ; 只看最后一次 handoff 正文
+  local body=""
+  if [ -f "$STUB_BODY_LOG" ]; then
+    body="$(awk '/^===CALL===$/{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$STUB_BODY_LOG")"
+  fi
+  if printf '%s' "$body" | grep -qF -- "$1"; then ok "$2"; else bad "$2" "最后一次 handoff 正文没有：$1；body=$(printf '%s' "$body" | tr '\n' '|' | head -c 500)"; fi
+}
 send_calls() { if [ -f "$STUB_ORCA_LOG" ]; then grep -c '^orchestration send ' "$STUB_ORCA_LOG" 2>/dev/null || true; else echo 0; fi; }
 body_calls() { if [ -f "$STUB_BODY_LOG" ]; then grep -c '^===CALL===' "$STUB_BODY_LOG" 2>/dev/null || true; else echo 0; fi; }
 ledger_file() { printf '%s/post-merge-followup.tsv' "$POST_MERGE_STATE_DIR"; }
@@ -189,6 +196,9 @@ run_pmf --help
 expect_rc 0 '--help exit 0'
 expect_all 'post-merge-followup.sh' '--help 打印头注释'
 expect_all 'retry-pending' '--help 列出子命令'
+expect_all 'POST_MERGE_REPO_ROOT' '--help 列出 POST_MERGE_REPO_ROOT'
+expect_all 'POST_MERGE_SYNC_RUNTIME' '--help 列出 POST_MERGE_SYNC_RUNTIME'
+expect_all 'ORCA_BOTS_DIR' '--help 列出 ORCA_BOTS_DIR'
 run_pmf nope --project "$P"
 expect_rc 2 '未知子命令 exit 2'
 run_pmf evaluate --project "$P"
@@ -387,6 +397,70 @@ expect_rc 0 '--check 超时通知仍 exit 0'
 expect_out '^followup=sent$' '--check 超时仍发送'
 expect_body '漂移检查失败/超时' '--check 超时在正文注明'
 
+# 环境变量：POST_MERGE_SYNC_RUNTIME / POST_MERGE_REPO_ROOT / ORCA_BOTS_DIR
+setup_case env-sync-runtime-override
+write_default_ticket ''
+rm -f "$P/scripts/sync-runtime.sh"
+cat > "$D/override-sync-runtime.sh" <<'STUB'
+#!/usr/bin/env bash
+RUNTIME_TOOLS="stall-watch.sh"
+if [ "${1:-}" = "--check" ]; then echo "汇总：更新 0，一致 1，缺失 0，不一致 0"; exit 0; fi
+STUB
+chmod +x "$D/override-sync-runtime.sh"
+printf 'scripts/stall-watch.sh\n' > "$D/files.txt"
+export POST_MERGE_SYNC_RUNTIME="$D/override-sync-runtime.sh"
+run_pmf evaluate --project "$P" --ticket 01 --mr 44 --files "$D/files.txt"
+expect_out '^hit_a=true$' 'POST_MERGE_SYNC_RUNTIME 覆盖 sync-runtime 路径并生效'
+expect_out '^reason_a=.*scripts/stall-watch.sh' 'override 的 RUNTIME_TOOLS 用于判 A'
+expect_out '^check_status=ok$' 'override 脚本用于 --check 快照'
+unset POST_MERGE_SYNC_RUNTIME
+
+setup_case env-repo-root
+write_default_ticket ''
+rm -f "$P/scripts/sync-runtime.sh"
+mkdir -p "$D/repo/scripts" "$D/repo/custom-butler"
+cat > "$D/repo/scripts/sync-runtime.sh" <<'STUB'
+#!/usr/bin/env bash
+RUNTIME_TOOLS="stall-watch.sh"
+if [ "${1:-}" = "--check" ]; then echo "汇总：更新 0，一致 1，缺失 0，不一致 0"; exit 0; fi
+STUB
+chmod +x "$D/repo/scripts/sync-runtime.sh"
+printf '# custom butler\n' > "$D/repo/custom-butler/SOUL.md"
+export POST_MERGE_REPO_ROOT="$D/repo"
+printf 'scripts/stall-watch.sh\n' > "$D/files.txt"
+run_pmf evaluate --project "$P" --ticket 01 --mr 44 --files "$D/files.txt"
+expect_out '^hit_a=true$' 'POST_MERGE_REPO_ROOT 回落 sync-runtime 并判 A'
+printf 'custom-butler/SOUL.md\n' > "$D/files.txt"
+run_pmf evaluate --project "$P" --ticket 01 --mr 44 --files "$D/files.txt"
+expect_out '^hit_a=true$' 'POST_MERGE_REPO_ROOT 发现 Bot 目录判 A'
+unset POST_MERGE_REPO_ROOT
+
+setup_case env-bots-dir
+printf '# 01: x\n\n**Post-merge:** 跑 sync-runtime\n' > "$P/$TICKET_REL"
+mkdir -p "$D/bots"
+export STUB_BOTS_DIR="$D/bots"
+cat > "$P/scripts/sync-runtime.sh" <<'STUB'
+#!/usr/bin/env bash
+RUNTIME_TOOLS="stall-watch.sh"
+if [ "${1:-}" = "--check" ]; then
+  if [ "${ORCA_BOTS_DIR:-}" = "${STUB_BOTS_DIR:-__none__}" ]; then
+    echo "汇总：更新 0，一致 1，缺失 0，不一致 0"
+    exit 0
+  fi
+  echo "ORCA_BOTS_DIR mismatch: ${ORCA_BOTS_DIR:-}" >&2
+  exit 2
+fi
+STUB
+chmod +x "$P/scripts/sync-runtime.sh"
+export ORCA_BOTS_DIR="$D/bots"
+run_pmf notify --project "$P" --ticket 01 --mr 44 --trigger merge
+expect_out '^followup=sent$' 'ORCA_BOTS_DIR 透传下 notify 成功'
+expect_out '^check_status=ok$' 'ORCA_BOTS_DIR 透传给 sync-runtime --check'
+unset ORCA_BOTS_DIR
+run_pmf notify --project "$P" --ticket 01 --mr 45 --trigger merge
+expect_out '^followup=sent$' '缺 ORCA_BOTS_DIR 仍发送不阻断'
+expect_out '^check_status=failed$' '--check 能看到 ORCA_BOTS_DIR 缺失（证明确实透传）'
+
 # ===========================================================================
 section '3. 判据 B：显式标记 / 验收兜底 / 否定语境 / 不扫事后段'
 
@@ -525,6 +599,37 @@ EOF
 run_pmf evaluate --project "$P" --ticket 01 --mr 54
 expect_out '^hit_b=true$' '占位标记继续兜底扫描并命中'
 expect_out '^reason_b=.*部署到运行版' '兜底命中行是验收原文'
+# 未填写的模板占位符不命中（普通票不误触发）
+write_ticket "$P/$TICKET_REL" <<'EOF'
+# 01: x
+
+**Status:** done
+
+**Post-merge:** <合入后要做的动作，没有写 n/a>
+
+## 验收
+
+- [ ] 普通验收
+EOF
+run_pmf evaluate --project "$P" --ticket 01 --mr 58
+expect_out '^hit_b=false$' '未填写的 <...> 模板占位不命中 B'
+run_pmf notify --project "$P" --ticket 01 --mr 58 --trigger merge
+expect_out '^followup=noop$' '模板占位 notify 不误触发'
+if [ "$(send_calls)" = 0 ]; then ok '模板占位不发送 handoff'; else bad '模板占位不发送 handoff' "calls=$(send_calls)"; fi
+# 无尖括号的模板原句同样排除
+write_ticket "$P/$TICKET_REL" <<'EOF'
+# 01: x
+
+**Status:** done
+
+**Post-merge:** 合入后要做的动作，没有写 n/a
+
+## 验收
+
+- [ ] 普通验收
+EOF
+run_pmf evaluate --project "$P" --ticket 01 --mr 59
+expect_out '^hit_b=false$' '模板原句占位不命中 B'
 
 setup_case b-donemeans
 write_ticket "$P/$TICKET_REL" <<'EOF'
@@ -663,7 +768,7 @@ run_pmf notify --project "$P" --ticket 01 --mr 61 --trigger watch
 expect_out '^followup=sent$' '同票第二张 MR 新键再发'
 if [ "$(send_calls)" = 2 ] && [ "$(ledger_lines)" = 2 ]; then ok '新键独立成行'; else bad '新键独立成行' "calls=$(send_calls) lines=$(ledger_lines)"; fi
 
-setup_case dedup-merlin
+setup_case dedup-mr-token
 write_default_ticket 'https://github.com/example/demo/pull/62'
 printf '\n**Post-merge:** 跑 sync-runtime\n' >> "$P/$TICKET_REL"
 run_pmf notify --project "$P" --ticket 01 --trigger merge
@@ -691,8 +796,52 @@ POST_MERGE_NOW=1000060 run_pmf retry-pending --project "$P"
 expect_out '^followup=sent$' '+60s retry-pending 重试成功'
 if [ "$(ledger_field "$KEY" 2)" = "sent" ] && [ "$(ledger_field "$KEY" 7)" = "msg_test_1" ]; then ok '重试成功置 sent 记 msg_id'; else bad '重试成功置 sent 记 msg_id' "$(cat "$(ledger_file)")"; fi
 if [ "$(send_calls)" = 2 ]; then ok '重试总调用 2（1 失败 + 1 成功，成功发送 1 次）'; else bad '重试总调用 2（1 失败 + 1 成功，成功发送 1 次）' "calls=$(send_calls)"; fi
+expect_last_body '触发：merge' 'retry-pending 沿用原始 merge trigger'
 POST_MERGE_NOW=1000200 run_pmf retry-pending --project "$P"
 expect_out '^followup=noop$' 'sent 后不再重试'
+
+setup_case pending-watch-trigger
+printf '# 01: x\n\n**Post-merge:** 跑 sync-runtime\n' > "$P/$TICKET_REL"
+OUT="$(STUB_SEND_FAIL=1 bash "$PMF" notify --project "$P" --ticket 01 --mr 69 --trigger watch 2>"$D/err")"
+RC=$?; ERR="$(cat "$D/err")"; ALL="$OUT
+$ERR"
+expect_out '^followup=pending$' 'watch trigger 首次失败 pending'
+POST_MERGE_NOW=1000060 run_pmf retry-pending --project "$P"
+expect_out '^followup=sent$' 'watch trigger pending 重试成功'
+expect_last_body '触发：watch' 'retry-pending 还原 watch trigger（不写成 merge）'
+
+setup_case retry-ticket-file
+mkdir -p "$P/.scratch/feature-a/issues" "$P/.scratch/feature-b/issues"
+write_ticket "$P/.scratch/feature-a/issues/01-real.md" <<'EOF'
+# 01: real
+
+**Status:** done
+
+**Post-merge:** 跑 sync-runtime 并重启 ticket-watch
+EOF
+write_ticket "$P/.scratch/feature-b/issues/01-other.md" <<'EOF'
+# 01: other
+
+**Status:** done
+
+## 验收
+
+- [ ] 普通验收无关键词
+EOF
+touch -t 203001010000 "$P/.scratch/feature-b/issues/01-other.md"
+KEY="$(key_of 01 69)"
+OUT="$(STUB_SEND_FAIL=1 bash "$PMF" notify --project "$P" --ticket-file "$P/.scratch/feature-a/issues/01-real.md" --mr 69 --trigger merge 2>"$D/err")"
+RC=$?; ERR="$(cat "$D/err")"; ALL="$OUT
+$ERR"
+expect_out '^followup=pending$' '同票号跨目录 --ticket-file 发送失败 pending'
+if [ "$(ledger_field "$KEY" 2)" = "pending" ]; then ok '跨目录用例账本 pending'; else bad '跨目录用例账本 pending' "$(cat "$(ledger_file)" 2>/dev/null)"; fi
+if [ -f "$POST_MERGE_STATE_DIR/post-merge-followup.context.json" ] && grep -Fq 'feature-a/issues/01-real.md' "$POST_MERGE_STATE_DIR/post-merge-followup.context.json"; then ok 'context.json 持久化 ticket_file'; else bad 'context.json 持久化 ticket_file' "$(cat "$POST_MERGE_STATE_DIR/post-merge-followup.context.json" 2>/dev/null)"; fi
+POST_MERGE_NOW=1000060 run_pmf retry-pending --project "$P"
+expect_out '^followup=sent$' '跨目录 pending 重试发送成功'
+expect_out '^hit_b=true$' '重评还原原票文件并命中 B'
+expect_out '^ticket_file=.*feature-a/issues/01-real\.md$' '重评使用持久化的原票文件'
+expect_no_out '01-other' '重评未退回按 mtime 选票'
+expect_last_body '跑 sync-runtime 并重启 ticket-watch' '重发正文保留原票 B 动作'
 
 setup_case alert
 printf '# 01: x\n\n**Post-merge:** 跑 sync-runtime\n' > "$P/$TICKET_REL"
