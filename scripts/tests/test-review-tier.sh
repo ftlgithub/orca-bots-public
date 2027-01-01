@@ -101,6 +101,7 @@ expect_rc 2 '无参数 exit 2'
 run --help
 expect_rc 0 '--help exit 0'
 expect_out 'review-tier.sh' '--help 打印用法（头注释）'
+expect_out '默认 30 / 3' '--help 说明默认阈值 30 / 3'
 run nope --numstat -
 expect_rc 2 '未知子命令 exit 2'
 write_ns "$D/ns" 1 0 src/a.ts
@@ -128,6 +129,7 @@ expect_out '^tier=R0$' '仅 *.md → R0'
 expect_out '^exec_lines=0$' '可执行改动 0 行'
 expect_out '^exec_files=0$' '可执行文件 0'
 expect_out '^doc_files=2$' '文档文件 2'
+expect_out '^non_test_files=0$' '文档不计入文件数上限'
 expect_out '^non_test_lines=190$' '文档仍计入 non_test 行数'
 expect_out '^reasons=$' 'R0 无命中理由'
 
@@ -144,7 +146,19 @@ write_ns "$D/ns" 10 5 fixtures/data.json
 run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
 expect_out '^tier=R0$' '仅 fixture → R0'
 expect_out '^exec_lines=0$' 'fixture 不计可执行'
+expect_out '^non_test_files=0$' 'fixture 不计入文件数上限'
 expect_out '^non_test_lines=15$' 'fixture 计入 non_test 行数'
+
+new_case 'r0-ticket-only'
+write_ns "$D/ns" 30 20 .scratch/demo/issues/01.md 5 0 .scratch/demo/spec.md
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R0$' '仅票面 → R0'
+expect_out '^changed_files=2$' '票面计入 changed_files'
+expect_out '^doc_files=0$' '票面不计 doc_files'
+expect_out '^exec_files=0$' '票面不计 exec_files'
+expect_out '^non_test_files=0$' '票面不计 non_test_files'
+expect_out '^non_test_lines=0$' '票面不计 non_test_lines'
+expect_out '^reasons=$' 'R0 无命中理由'
 
 new_case 'r0-binary'
 printf -- '-\t-\tassets/logo.png\n' > "$D/ns"
@@ -176,13 +190,22 @@ expect_out 'non_test_lines_over\(max=30,actual=31\)' '理由写明行数超限'
 new_case 'r1-3-files'
 write_ns "$D/ns" 1 0 src/a.ts 1 0 src/b.ts 1 0 src/c.ts
 run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
-expect_out '^tier=R2$' '3 文件 → R2'
-expect_out 'non_test_files_over\(max=2,actual=3\)' '理由写明文件数超限'
+expect_out '^tier=R1$' '3 个代码文件 → R1（默认 MAX_FILES=3）'
+expect_out '^non_test_files=3$' '代码文件 3'
+expect_out '^reasons=$' 'R1 无命中理由'
+
+new_case 'r2-4-files'
+write_ns "$D/ns" 1 0 src/a.ts 1 0 src/b.ts 1 0 src/c.ts 1 0 src/d.ts
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R2$' '4 个代码文件 → R2'
+expect_out 'non_test_files_over\(max=3,actual=4\)' '理由写明文件数超限（默认 max=3）'
+expect_out '^non_test_files=4$' '代码文件数 4'
 
 new_case 'r1-30-lines-3-files'
 write_ns "$D/ns" 10 0 src/a.ts 10 0 src/b.ts 10 0 src/c.ts
 run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
-expect_out '^tier=R2$' '30 行但 3 文件 → R2'
+expect_out '^tier=R1$' '30 行 3 代码文件 → R1'
+expect_out '^reasons=$' 'R1 无命中理由'
 
 new_case 'threshold-overrides'
 write_ns "$D/ns" 5 0 src/a.ts
@@ -198,6 +221,55 @@ expect_out '^tier=R2$' '--max-files 0 覆盖默认'
 expect_out 'non_test_files_over\(max=0,actual=1\)' '自定义文件阈值生效'
 REVIEW_TIER_MAX_FILES=0 run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
 expect_out '^tier=R2$' 'REVIEW_TIER_MAX_FILES=0 生效'
+write_ns "$D/ns" 1 0 src/a.ts 1 0 src/b.ts 1 0 src/c.ts
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns" --max-files 2
+expect_out '^tier=R2$' '--max-files 2 时 3 个代码文件 → R2'
+expect_out 'non_test_files_over\(max=2,actual=3\)' '自定义文件阈值 2 生效'
+REVIEW_TIER_MAX_FILES=2 run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R2$' 'REVIEW_TIER_MAX_FILES=2 时 3 个代码文件 → R2'
+
+new_case 'docs-plus-code-r1'
+write_ns "$D/ns" 2 0 docs/a.md 2 0 docs/b.md 2 0 docs/c.md 8 0 scripts/helper.sh
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R1$' '3 文档 + 1 代码 14 行 → R1'
+expect_out '^doc_files=3$' '文档文件 3'
+expect_out '^exec_files=1$' '代码文件 1'
+expect_out '^non_test_files=1$' 'non_test_files 只数代码文件'
+expect_out '^non_test_lines=14$' '文档行数计入 non_test_lines'
+expect_out '^reasons=$' 'R1 无命中理由'
+
+new_case 'docs-plus-4-code-r2'
+write_ns "$D/ns" 1 0 docs/a.md 1 0 docs/b.md 1 0 docs/c.md \
+  1 0 src/a.ts 1 0 src/b.ts 1 0 src/c.ts 1 0 src/d.ts
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R2$' '3 文档 + 4 代码 → R2'
+expect_out 'non_test_files_over\(max=3,actual=4\)' '理由按代码文件数'
+expect_out '^non_test_files=4$' 'non_test_files=4（不含文档）'
+
+new_case 'doc-lines-count'
+write_ns "$D/ns" 20 11 docs/big.md 1 0 src/a.ts
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R2$' '1 文档 31 行 + 1 代码 1 行 → R2'
+expect_out 'non_test_lines_over\(max=30,actual=32\)' '文档行数仍计入 non_test_lines'
+expect_out '^non_test_files=1$' '文件数只数 1 个代码文件'
+
+new_case 'ticket-lines-excluded'
+write_ns "$D/ns" 50 0 .scratch/demo/issues/01.md 2 3 src/a.ts
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R1$' '票面 50 行 + 1 代码 5 行 → R1'
+expect_out '^non_test_lines=5$' '票面行数不计入 non_test_lines'
+expect_out '^non_test_files=1$' '文件数只数代码文件'
+expect_out '^changed_files=2$' '票面仅计入 changed_files'
+
+new_case 'scratch-non-ticket-normal'
+write_ns "$D/ns" 5 5 .scratch/demo/fixtures/data.json \
+  3 0 .scratch/demo/proto/page.ts 4 0 .scratch/demo/design-notes.md
+run classify --ticket "$GOOD_TICKET" --numstat "$D/ns"
+expect_out '^tier=R1$' '.scratch 非票面路径正常评 → R1'
+expect_out '^doc_files=1$' '.scratch 下普通文档计 doc_files'
+expect_out '^exec_files=1$' '.scratch 下代码计 exec_files'
+expect_out '^non_test_files=1$' 'fixture 与文档不计文件数'
+expect_out '^non_test_lines=17$' 'fixture/文档/代码行数计入 non_test_lines'
 
 new_case 'test-files-excluded'
 write_ns "$D/ns" \
@@ -565,7 +637,7 @@ run classify --ticket "$GOOD_TICKET" --numstat "$D/ns" --json
 expect_rc 0 '--json 退出 0'
 json_assert 'd["tier"] == "R1" and d["reasons"] == [] and d["reason"] == "ok"'
 json_assert 'd["exec_lines"] == 3 and d["exec_files"] == 1 and d["non_test_lines"] == 3 and d["non_test_files"] == 1'
-json_assert 'd["thresholds"] == {"max_lines": 30, "max_files": 2}'
+json_assert 'd["thresholds"] == {"max_lines": 30, "max_files": 3} and d["max_files"] == 3'
 json_assert 'd["status"] == "in-review" and d["rework"] is False and d["risks"] == "none" and d["forced"] is False'
 
 new_case 'json-r2'
