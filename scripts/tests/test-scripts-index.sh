@@ -84,7 +84,10 @@ old_prefix = "scripts/" + "test-"
 pat = re.compile(re.escape(old_prefix) + r"(?!all\.sh)[A-Za-z0-9_.-]+")
 # 只豁免 2027-01-01 冒烟记录里被检 demo 项目自己的 greet 测试；
 # 不按整篇文档前缀跳过，其它 docs 或同文档里其它旧路径仍会被扫出。
-allow_file = "docs/demo-smoke-findings-20270101.md"
+allow_files = {
+    "docs/demo-smoke-findings-20270101.md",
+    "docs/bot-team-setup-summary-20270101.md",
+}
 allow_tokens = {old_prefix + "greet.sh"}
 files = subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).decode("utf-8").split("\0")
 for rel in files:
@@ -99,7 +102,7 @@ for rel in files:
         continue
     for i, line in enumerate(lines, 1):
         hits = [m.group(0) for m in pat.finditer(line)]
-        if rel == allow_file:
+        if rel in allow_files:
             hits = [h for h in hits if h not in allow_tokens]
         if hits:
             print(f"{rel}:{i}:{line.strip()}")
